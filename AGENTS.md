@@ -8,7 +8,7 @@
 - `docs/PROGRESS.md` — статус этапов, отчёты и открытые вопросы. Обновляй его на диске в конце этапа.
 - `docs/SPIKE.md` — проверенные контракты DSH `0.3.0-rc.4` и `0.2.2-rc.1`, результаты runtime-spike и известные ограничения.
 - `docs/GLOSSARY.md` — единый доменный словарь (EN-термины, русские эквиваленты).
-- `docs/adr/` — принятые решения. Сборка и форма плагина: `docs/adr/0001-build-and-plugin-shape.md`; семантика решений и слои политики: `0002-decision-semantics-and-policy-layers.md`; схема политики JSON v1 и матчер путей: `0003-policy-json-schema-v1.md`; модель гранта: `0004-grant-model.md`.
+- `docs/adr/` — принятые решения. Сборка и форма плагина: `docs/adr/0001-build-and-plugin-shape.md`; семантика решений и слои политики: `0002-decision-semantics-and-policy-layers.md`; схема политики JSON v1 и матчер путей: `0003-policy-json-schema-v1.md`; модель гранта: `0004-grant-model.md`; хост-рантайм, хранилище, approval, Remote и аудит: `0005-host-runtime-and-storage.md`.
 - `src/dsh-types.ts`, `src/ambient.d.ts` — локальные структурные декларации используемых DSH/Cordis-контрактов (без установки DSH-пакетов).
 
 ## Правила работы
@@ -26,18 +26,19 @@
 
 ## Архитектура (кратко)
 
-- `src/index.ts` — host entry: function-plugin (`name`, `inject`, `apply`; без default export), owner-only Remote-сервис `accessGrants` (`TypertRemoteService` + `@Remote`, на Этапе 0 через SRC fallback), `tools/pre-execute`, `tools.guard`, `ctx.userQuestions.ask`, `settings.configure({ auto: false })`.
-- `src/client/index.ts` — browser entry (lazy-CJS): словари `en`/`ru`, header-chip в `conversation.session.header.actions`, страница в `settings.section`, ручной strict Remote-contribution для `ctx.remote.$mount`.
+- `src/index.ts` — host entry Этапа 2: function-plugin (`name`, `inject`, `Config`, `apply`; без default export), поднимает `AuditLog`, `PolicyManager`, `TenantStore`, `Runtime`, owner-only `AccessGrantsService` (`TypertRemoteService` + `@Remote`, SRC fallback), `tools/pre-execute`, `tools.guard` (строка), `session/created`/`session/disposed` карту заголовков, watcher политики, таймер очистки истёкших, `settings.configure({ auto: false })`.
+- `src/host/` — хост-слой Этапа 2: `config.ts` (строгий резолв конфига), `schema.ts` (Schemastery `Config`), `policy-manager.ts` (файл политики, hash, safe path, watch/reload/save), `tenant-store.ts` (атомарный `state.json`: гранты/настройки/метаданные, транзакции, очистка истёкших), `audit-log.ts` (JSONL + redaction), `capability.ts` (извлечение capability инструментов и нормализация путей), `runtime.ts` (pre-execute, approval через `userQuestions`, guard, гранты, настройки, snapshot, ошибки), `remote.ts` (owner-only Remote-методы и валидация wire-аргументов).
+- `src/compat/dsh.ts` — заготовки совместимости Этапа 2: blocking `userQuestions` без `wait`/`timeout`, строковый guard, feature-detect `hasLiveClient`; полный слой 0.2.2/0.3 разворачивается на Этапе 4.
+- `src/client/index.ts` — browser entry (lazy-CJS): словари `en`/`ru`, header-chip в `conversation.session.header.actions`, страница в `settings.section`, ручной strict Remote-contribution для `ctx.remote.$mount` (полный UI Этапа 3).
 - `src/identity.ts` — чистые функции идентичности агента (`origin === 'subagent'`, цепочка `parentSession`, защита от циклов и лимит предков).
 - `src/core/` — чистое ядро Этапа 1 (без Node/DSH, I/O и часов): `types.ts`, `policy.ts` (JSON v1 валидатор/`parsePolicyJson`), `path.ts` (нормализация и безопасный glob-матчер), `duration.ts`, `agents.ts` (селекторы агентов и Lineage субагентов), `rules.ts`, `grants.ts` (снимок capability, форма/статус/TTL/uses/отзыв, «не шире правила», покрытие), `settings.ts` (`validateSessionSettings`), `evaluate.ts` (`evaluate(policy, request, grants, sessionSettings, now)`), `index.ts` (публичный интерфейс). Автономность проверяется `npm run check:core` (`scripts/check-core-autonomy.mjs`).
-- `src/host/`, `src/compat/` появятся на Этапах 2–4 (см. `docs/SPEC.md`, раздел 3).
 
 ## Команды
 
 - `npm run check` — полный гейт: `typecheck` + `test` + `build` + `check:zero-deps` + `check:banned-apis` + `check:core`.
 - `npm run typecheck` / `npm test` / `npm run build` / `npm run clean`.
 - `npm run check:zero-deps` / `npm run check:banned-apis` / `npm run check:core`.
-- `npm run verify:dsh` — реальная композиция на локальном DSH `0.3.0-rc.4` (требует `npm run build`; путь к CLI переопределяется `DSH_CLI`, по умолчанию `C:\Users\user\AppData\Local\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`).
+- `npm run verify:dsh` — реальная композиция Этапа 2 на локальном DSH `0.3.0-rc.4` (требует `npm run build`; путь к CLI переопределяется `DSH_CLI`, по умолчанию `C:\Users\user\AppData\Local\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`): сценарии `main+resume`, `bad-policy`, `workspace-policy` через `test/fixtures/stage2-driver.mjs`.
 - Тесты — `node --test test/*.test.mjs`; чистые TS-модули можно импортировать из `test/*.test.mjs` напрямую (Node 24+ type stripping).
 
 ## Грабли и известные ограничения
