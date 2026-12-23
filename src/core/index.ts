@@ -24,11 +24,45 @@ export {
   POLICY_LIMITS,
   isAction,
   isValidAgentSelector,
+  isValidRuleId,
+  isValidTenantId,
   isValidToolName,
   parsePolicyJson,
   strictestAction,
   validatePolicy,
 } from './policy.ts'
+
+export {
+  MAX_LINEAGE_DEPTH,
+  matchesAgentSelector,
+  matchesAgentSelectors,
+  resolveSubagentAncestry,
+  type AncestryErrorCode,
+  type AncestryResult,
+} from './agents.ts'
+
+export { matchesRuleCapability } from './rules.ts'
+
+export {
+  GRANT_LIMITS,
+  checkGrantAgainstRule,
+  consumeGrantUse,
+  grantCoversCapability,
+  grantStatus,
+  isGrantActive,
+  remainingUses,
+  revokeGrant,
+  snapshotCapability,
+  validateGrantShape,
+  type ConsumeGrantResult,
+  type GrantCheckResult,
+  type GrantShapeErrorCode,
+  type GrantShapeResult,
+  type GrantViolationCode,
+  type RevokeGrantResult,
+  type SnapshotErrorCode,
+  type SnapshotResult,
+} from './grants.ts'
 
 export type {
   Action,

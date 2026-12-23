@@ -77,6 +77,14 @@ export function isAction(value: unknown): value is Action {
   return typeof value === 'string' && ACTIONS.has(value)
 }
 
+export function isValidTenantId(value: unknown): value is string {
+  return typeof value === 'string' && TENANT_ID_PATTERN.test(value)
+}
+
+export function isValidRuleId(value: unknown): value is string {
+  return typeof value === 'string' && RULE_ID_PATTERN.test(value)
+}
+
 export function isValidAgentSelector(value: unknown): value is AgentSelector {
   return typeof value === 'string'
     && (value === 'main' || value === 'subagent' || PRESET_SELECTOR_PATTERN.test(value))
