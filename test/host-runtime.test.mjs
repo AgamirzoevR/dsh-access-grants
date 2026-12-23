@@ -364,6 +364,83 @@ test('approval deny, invalid answer, provider error, subagent and no answerer al
   }
 });
 
+test('approval question carries plugin metadata with offered options and safe default', async () => {
+  const env = setup();
+  try {
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+    let captured
+    env.setAnswerer({
+      async ask(request) {
+        captured = request.questions[0];
+        return { answers: [{ id: captured.id, selected: [labelByText(captured, 'Allow once')] }] };
+      },
+    });
+    const decision = await env.runtime.preExecute(execFor(agent, 'edit', { file_path: 'src/app.ts' }, 'meta-1'), env.next);
+    assert.equal(decision.kind, 'allow');
+    assert.equal(captured.id, 'access-grants:approval');
+    assert.deepEqual(captured.accessGrantsApproval, {
+      version: 1,
+      kind: 'access-grants-approval',
+      tool: 'edit',
+      effect: 'write',
+      paths: ['src/app.ts'],
+      ruleId: 'edit-ask',
+      options: [
+        { kind: 'deny', label: 'Deny' },
+        { kind: 'once', label: 'Allow once' },
+        { kind: 'ttl', ttl: '200ms', label: 'Allow for 200 ms' },
+        { kind: 'ttl', ttl: '15m', label: 'Allow for 15 minutes' },
+        { kind: 'ttl', ttl: 'session', label: 'Allow until end of session' },
+      ],
+    });
+    assert.deepEqual(captured.options.map(option => option.label), captured.accessGrantsApproval.options.map(option => option.label));
+
+    // The rule bounds are the only source of grant options; defaultAction ask has none.
+    const noGrantAgent = agentFor('s-2');
+    env.addHeader(noGrantAgent.session.header);
+    env.policy.save(JSON.stringify({ ...policyObject(), defaultAction: 'ask' }, null, 2));
+    env.policy.reload('reload');
+    let noGrantQuestion
+    env.setAnswerer({
+      async ask(request) {
+        noGrantQuestion = request.questions[0];
+        return { answers: [{ id: noGrantQuestion.id, selected: [labelByText(noGrantQuestion, 'Deny')] }] };
+      },
+    });
+    const noGrantDecision = await env.runtime.preExecute(
+      execFor(noGrantAgent, 'read', { file_path: 'other/notes.ts' }, 'meta-2'),
+      env.next,
+    );
+    assert.equal(noGrantDecision.kind, 'deny');
+    assert.equal(noGrantQuestion.accessGrantsApproval.ruleId, null);
+    assert.deepEqual(noGrantQuestion.accessGrantsApproval.options.map(option => option.kind), ['deny', 'once']);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('ASK_CANCELLED from the approval card maps to fail-closed APPROVAL_ABORTED', async () => {
+  const env = setup();
+  try {
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+    env.setAnswerer({
+      async ask() {
+        const error = new Error('cancelled');
+        error.code = 'ASK_CANCELLED';
+        throw error;
+      },
+    });
+    const decision = await env.runtime.preExecute(execFor(agent, 'edit', { file_path: 'src/app.ts' }, 'cancel-1'), env.next);
+    assert.equal(decision.kind, 'deny');
+    assert.equal(decision.info?.code, 'APPROVAL_ABORTED');
+    assert.equal(env.store.getGrants('s-1').length, 0);
+  } finally {
+    env.cleanup();
+  }
+});
+
 test('askGraceMs 0 without a live owner client denies ask immediately', async () => {
   const env = setup({ askGraceMs: 0, liveClient: false });
   try {

@@ -44,7 +44,8 @@
     "@deepseek-ai/cordis": ">=4.2.1 <5.0.0",
     "@deepseek-ai/dsh-typert-protocol": ">=0.2.2-rc.1 <0.4.0",
     "@deepseek-ai/schemastery": ">=3.20.0 <4.0.0",
-    "react": ">=18.2.0 <20.0.0"
+    "react": ">=18.2.0 <20.0.0",
+    "react-dom": ">=18.2.0 <20.0.0"
   },
   "scripts": {
     "clean": "node scripts/clean.mjs",
@@ -55,7 +56,8 @@
     "check:banned-apis": "node scripts/check-banned-apis.mjs",
     "check:core": "node scripts/check-core-autonomy.mjs",
     "check": "npm run typecheck && npm run test && npm run build && npm run check:zero-deps && npm run check:banned-apis && npm run check:core",
-    "verify:dsh": "node scripts/verify-dsh.mjs"
+    "verify:dsh": "node scripts/verify-dsh.mjs",
+    "ui:harness": "node scripts/ui-harness.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

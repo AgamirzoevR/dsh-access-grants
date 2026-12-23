@@ -6,6 +6,8 @@
  * by DSH 0.2.2-rc.1 and 0.3.0-rc.4; see docs/SPIKE.md and docs/adr/0001.
  */
 
+import type { ApprovalQuestionMetadata } from './shared/approval.ts'
+
 /** Immutable Session creation metadata (fields shared by both target DSH versions). */
 export interface SessionHeader {
   readonly version: number
@@ -89,6 +91,8 @@ export interface AskUserQuestionItem {
   readonly options?: readonly AskUserQuestionOption[]
   readonly multiSelect?: boolean
   readonly intent?: ApprovalIntent
+  /** Plugin-owned JSON-safe metadata forwarded unchanged by DSH to the owner UI. */
+  readonly accessGrantsApproval?: ApprovalQuestionMetadata
 }
 
 export interface AskUserQuestionRequest {
@@ -151,9 +155,12 @@ export type Translate = (key: string, params?: Record<string, unknown>) => strin
 export interface SlotRegistrationOptions {
   readonly name: string
   readonly id?: string
+  readonly key?: string
   readonly order?: number
+  readonly priority?: number
   readonly label?: string | (() => string)
   readonly locale?: string
+  readonly select?: (owner: never) => unknown
   readonly inject?: (...args: readonly unknown[]) => object
   readonly children?: Record<string, { readonly kind: string; readonly scope: string }>
 }
@@ -166,6 +173,7 @@ export interface SlotsService {
 export interface LocaleService {
   register(namespace: string, dictionaries: Record<string, Record<string, string>>): () => void
   bind(namespace: string): Translate
+  getLocale?(): { readonly active: string }
 }
 
 export interface RemoteResult<T = unknown> {
