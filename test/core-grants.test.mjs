@@ -188,6 +188,11 @@ test('checkGrantAgainstRule verifies the grant stays within ask rule bounds', ()
       'capability_too_wide',
     ],
     [
+      baseGrant({ capability: { tool: 'mystery', effect: 'unknown', paths: ['src/a.ts'] } }),
+      baseRule({ match: { paths: ['src/**'] } }),
+      'capability_too_wide',
+    ],
+    [
       baseGrant({ ttl: '1h', expiresAt: BASE_TIME + 60 * 60 * 1000 }),
       baseRule({ grant: { ...rule.grant, ttl: ['15m'] } }),
       'ttl_not_allowed',

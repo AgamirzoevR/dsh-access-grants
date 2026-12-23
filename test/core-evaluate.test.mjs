@@ -236,6 +236,76 @@ test('tools, effects, unknown effects and agents selectors', () => {
   assert.equal(unknownGlobal.ruleId, 'global');
 });
 
+test('unknown tool effect requires an explicit tool-name rule and never falls back to allow/ask', () => {
+  const pathOnly = makePolicy([
+    { id: 'path-allow', match: { paths: ['src/**'] }, action: 'allow' },
+    { id: 'agents-allow', match: { agents: ['main'] }, action: 'allow' },
+  ]);
+  const unknownCall = call('mystery', 'unknown', ['src/a.ts']);
+  const denied = evalCall(pathOnly, unknownCall);
+  assert.equal(denied.action, 'deny');
+  assert.equal(denied.source, 'default');
+  assert.equal(denied.reason.code, 'default_deny');
+  assert.deepEqual(denied.matchedRules, []);
+
+  const defaultAllow = makePolicy([], { defaultAction: 'allow' });
+  const defaultAllowDecision = evalCall(defaultAllow, unknownCall);
+  assert.equal(defaultAllowDecision.action, 'deny');
+  assert.equal(defaultAllowDecision.source, 'default');
+  assert.equal(defaultAllowDecision.reason.code, 'default_deny');
+
+  const defaultAsk = makePolicy([], { defaultAction: 'ask' });
+  assert.equal(evalCall(defaultAsk, unknownCall).action, 'deny');
+  assert.equal(evalCall(defaultAsk, unknownCall).reason.code, 'default_deny');
+
+  const explicit = makePolicy([
+    { id: 'mystery-allow', match: { tools: ['mystery'] }, action: 'allow' },
+  ]);
+  const allowed = evalCall(explicit, unknownCall);
+  assert.equal(allowed.action, 'allow');
+  assert.equal(allowed.source, 'rule');
+  assert.equal(allowed.ruleId, 'mystery-allow');
+
+  const explicitAsk = makePolicy([
+    {
+      id: 'mystery-ask',
+      match: { tools: ['mystery'] },
+      action: 'ask',
+      grant: { ttl: ['15m'], maxUses: 1, subagents: false },
+    },
+  ]);
+  assert.equal(evalCall(explicitAsk, call('mystery', 'unknown', [])).action, 'ask');
+  const grant = makeGrant({
+    id: 'g-mystery',
+    ruleId: 'mystery-ask',
+    capability: { tool: 'mystery', effect: 'unknown', paths: [] },
+    maxUses: 1,
+  });
+  const granted = evalCall(explicitAsk, call('mystery', 'unknown', []), [grant]);
+  assert.equal(granted.action, 'allow');
+  assert.equal(granted.source, 'grant');
+
+  const denyStillApplies = makePolicy([
+    { id: 'deny-env', match: { paths: ['**/.env'] }, action: 'deny' },
+    { id: 'mystery-allow', match: { tools: ['mystery'] }, action: 'allow' },
+  ]);
+  const deniedByPath = evalCall(denyStillApplies, call('mystery', 'unknown', ['.env']));
+  assert.equal(deniedByPath.action, 'deny');
+  assert.equal(deniedByPath.source, 'rule');
+  assert.equal(deniedByPath.ruleId, 'deny-env');
+
+  const partialPaths = makePolicy([
+    {
+      id: 'mystery-src',
+      match: { tools: ['mystery'], paths: ['src/**'] },
+      action: 'allow',
+    },
+  ], { defaultAction: 'allow' });
+  assert.equal(evalCall(partialPaths, call('mystery', 'unknown', ['src/a.ts'])).action, 'allow');
+  assert.equal(evalCall(partialPaths, call('mystery', 'unknown', ['docs/a.md'])).action, 'deny');
+  assert.equal(evalCall(partialPaths, call('mystery', 'unknown', ['src/a.ts', 'docs/a.md'])).action, 'deny');
+});
+
 test('session profiles and tightenings can only strengthen policy decisions', () => {
   const policy = makePolicy([
     ALLOW_READ,

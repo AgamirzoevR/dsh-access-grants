@@ -459,6 +459,13 @@ export function checkGrantAgainstRule(grant: Grant, rule: PolicyRule): GrantChec
   }
 
   const { match } = rule
+  if (validGrant.capability.effect === 'unknown' && match.tools === undefined) {
+    return {
+      ok: false,
+      code: 'capability_too_wide',
+      message: 'Unknown tool effect requires a rule with an explicit tools selector',
+    }
+  }
   if (match.tools !== undefined && !match.tools.includes(validGrant.capability.tool)) {
     return { ok: false, code: 'capability_too_wide', message: 'Grant tool is outside the rule tools selector' }
   }

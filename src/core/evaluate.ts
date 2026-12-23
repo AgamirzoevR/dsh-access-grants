@@ -289,6 +289,7 @@ function evaluateValidated(
   if (profile?.defaultAction !== undefined) {
     effectiveDefault = strictestAction(effectiveDefault, profile.defaultAction)
   }
+  const fallbackAction: Action = capability.effect === 'unknown' ? 'deny' : effectiveDefault
 
   const effectiveActions = new Map<string, Action>()
   for (const rule of policy.rules) {
@@ -357,7 +358,7 @@ function evaluateValidated(
     candidates.push(baseOutcome)
     for (const candidate of pathOutcomes.values()) candidates.push(candidate)
   } else if (capability.paths.length === 0) {
-    candidates.push({ source: 'default', action: effectiveDefault })
+    candidates.push({ source: 'default', action: fallbackAction })
   } else {
     let uncovered = false
     for (const path of capability.paths) {
@@ -365,7 +366,7 @@ function evaluateValidated(
       if (candidate === undefined) uncovered = true
       else candidates.push(candidate)
     }
-    if (uncovered) candidates.push({ source: 'default', action: effectiveDefault })
+    if (uncovered) candidates.push({ source: 'default', action: fallbackAction })
   }
 
   const outcome = chooseStrictest(candidates)
@@ -378,6 +379,8 @@ function evaluateValidated(
     const deciding = matchedRules.find(entry => entry.ruleId === outcome.ruleId)
     const policyAction = deciding?.policyAction ?? outcome.action
     explanation = `Rule "${outcome.ruleId}" (policy action: ${policyAction}) produced ${outcome.action} for ${formatCapability(capability)}`
+  } else if (capability.effect === 'unknown' && effectiveDefault !== 'deny') {
+    explanation = `Unknown tool effect requires an explicit tool-name rule; fail-closed deny applied instead of defaultAction "${effectiveDefault}" for ${formatCapability(capability)}`
   } else {
     explanation = `No rule matched ${formatCapability(capability)}; defaultAction "${effectiveDefault}" produced ${outcome.action}`
   }
