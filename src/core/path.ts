@@ -135,7 +135,7 @@ function compilePattern(raw: unknown): { readonly ok: true; readonly pattern: Co
   if (raw.length === 0) {
     return { ok: false, code: 'pattern.empty', message: 'Path pattern must not be empty' }
   }
-  if (raw.length > PATH_LIMITS.maxPatternLength * 2) {
+  if (raw.length > PATH_LIMITS.maxPatternLength) {
     return { ok: false, code: 'pattern.too_long', message: `Path pattern exceeds ${PATH_LIMITS.maxPatternLength} characters` }
   }
   if (hasInvalidChar(raw)) {

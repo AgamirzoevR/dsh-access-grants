@@ -165,12 +165,14 @@ test('compileGlob exposes normalized source and rejects invalid patterns', () =>
     ['src/\u0000.ts', 'pattern.invalid_char'],
     ['src/\n.ts', 'pattern.invalid_char'],
     ['a'.repeat(513), 'pattern.too_long'],
+    [`${'./'.repeat(256)}src/**`, 'pattern.too_long'],
   ];
   for (const [pattern, code] of cases) {
     const result = compileGlob(pattern);
     assert.equal(result.ok, false, String(pattern));
     assert.equal(result.code, code, String(pattern));
   }
+  assert.equal(matchesGlob(`${'./'.repeat(256)}src/**`, 'src/a.ts'), false);
 });
 
 function makeLcg(seed) {
