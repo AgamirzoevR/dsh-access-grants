@@ -195,4 +195,56 @@ E2E-проверка на `0.2.2-rc.1` **отложена**: пакеты `0.2.2
 
 ## Runtime spike on 0.3.0-rc.4
 
-_Заполняется после запуска spike (см. docs/PROGRESS.md)._
+**Окружение:** локальная установка DSH `0.3.0-rc.4` (`C:\Users\user\AppData\Local\Programs\DeepSeek Harness`, runtime Node `24.22.3`), рабочая Node `26.13.1`. Пакеты DSH не устанавливались в проект; плагин подключался в изолированный временный `DSH_HOME` через `cordis.patch.yml` (`insert` строки с bare package name `dsh-access-grants`).
+
+### 1. Headless-проверка реальной композиции (`npm run verify:dsh`)
+
+`scripts/verify-dsh.mjs` + `test/fixtures/stage0-driver.mjs`:
+
+- создаёт временный `DSH_HOME` с профилем `stage0` (`bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"]`);
+- линкует/копирует `dsh-access-grants` в `node_modules` профиля и подключает драйвер локальным `cordis.patch.yml`;
+- запускает реальный DSH web-процесс (`--profile stage0 --no-open --port 0`) и ждёт JSON-отчёт драйвера;
+- драйвер создаёт реальных live-агентов (root и subagent с `origin: 'subagent'`, `parentSession`), регистрирует тестовые инструменты и вызывает `ctx.tools.execute`, `ctx.userQuestions.ask`, `ctx.typertGateway.invoke()`;
+- после прогона процесс завершается, временный каталог удаляется.
+
+Результат: **11/11 PASS** (повторный прогон после очистки отладочных логов — также 11/11):
+
+| Проверка | Фактический результат |
+|---|---|
+| `pre-execute deny` | deny вернул ошибку `stage0: denied by pre-execute`; тело инструмента не выполнялось |
+| `pre-execute delegate to next()` | вызов `next()` пропустил вызов, тело инструмента выполнилось |
+| `pre-execute allow` | вызов разрешён, тело выполнилось |
+| `pre-execute ask through ctx.approval` | штатный `ctx.approval` вернул `allowed-once`, тело выполнилось |
+| `pre-execute calls ctx.userQuestions.ask and receives an answer` | `ask` из `tools/pre-execute` получил ответ драйвера, pre-execute вернул `allow`, тело выполнилось |
+| `guard denies after pre-execute approval` | pre-execute записал `allow`, затем `ctx.tools.guard()` вернул строковый отказ `stage0: guard denied after pre-execute approval`; тело не выполнялось |
+| `subagent cannot call userQuestions.ask (DELEGATED_CALLER)` | субагент получил ошибку с кодом `DELEGATED_CALLER`; карточка/ответчик не вызывались |
+| `subagent identity and parentSession chain are resolved` | root: `role: main`, chain `[rootId]`; child: `role: subagent`, `origin: subagent`, `parentSession: rootId`, `delegationDepth: 1`, chain `[childId, rootId]` |
+| `owner-only Remote ping succeeds for owner` | `ctx.typertGateway.invoke({ namespace: 'accessGrants', method: 'ping', peer: browserPeer })` вернул `{ ok: true, plugin: 'dsh-access-grants' }` (SRC fallback) |
+| `owner-only Remote snapshot returns records` | вернул `plugin: 'dsh-access-grants'`, `grants: []` (Этап 0), непустой `records` |
+| `non-owner Remote ping is denied` | non-owner peer получил `remote-access/denied` (политика `remoteAccess` для плагина не регистрируется) |
+
+Дополнительно подтверждено:
+
+- `ctx.settings.configure({ auto: false }, ctx.fiber)` выполняется при наличии сервиса `settings` (страница Settings рендерится через `settings.section`, а не авто-форму);
+- функция-plugin загружается без default export; host ESM (`lib/index.js`) и client lazy-CJS (`lib/client.js`) собираются `npm run build` и подхватываются DSH (`dsh-access-grants` и `dsh-access-grants/client.js` присутствуют в `__DSH_BOOT__`).
+
+**Особенность headless-проверки (ограничение / вопрос для Этапа 2):** в headless-композиции без подключённого браузера listener `dsh-api-remotes` перехватывает waterfalls `approval/request` и `user-questions/request` раньше локального ответчика и «паркует» запрос в ожидании owner-клиента. Поэтому тестовый драйвер регистрирует свои ответчики с `{ global: true, prepend: true }` (и отвечает только за root-agent). Это осознанный обход только в тестовом harness. Для Этапа 2 нужно решить и проверить, как хост-рантайм ведёт себя в реальном headless без Web UI/answerer'а: `ask` должен завершаться отказом (fail closed), а не ждать вечно; определить механизм (детекция отсутствия answerer'а/соединения, порядок listeners, отмена по `exec.signal`) и закрепить отдельным тестом без prepend-ответчика.
+
+### 2. Проверка реального Web UI (`0.3.0-rc.4`, RU-локаль)
+
+Проверено в браузере на локальном DSH `0.3.0-rc.4` с изолированным `DSH_HOME` и временным профилем, содержащим плагин; сессия была создана драйвером (live root-agent с `cwd` во временном workspace) и открыта в UI:
+
+- **Header-chip:** в шапке сессии (`conversation.session.header.actions`) отрисована кнопка с `aria-label="Права доступа сессии"` и текстом **`Права: 0`**.
+- **Owner-only Remote из UI (chip):** клик по chip вызывает `POST /api/accessGrants/ping` → HTTP 200; текст меняется на **`Права: 0 · Remote доступен`**; ошибок в console нет.
+- **Settings:** через «Меню аккаунта → Настройки» доступен раздел **«Права доступа»** (`settings.section`); страница показывает заголовок «Права доступа», описание каркаса Этапа 0, секцию «Owner-only Remote-проверка» и кнопку «Вызвать accessGrants.ping».
+- **Owner-only Remote из UI (Settings):** клик по кнопке вызывает `POST /api/accessGrants/ping` → HTTP 200 и выводит статус **`Owner-only Remote-вызов выполнен.`**
+- **Штатный переключатель:** «Режим доступа, текущий: Запись в рабочей области» (`conversation.input.permission`) на месте и не заменён панелью прав.
+- **Найденный и исправленный дефект клиента:** первая версия клиента обращалась к `ctx.remote.accessGrants.ping()` без статического `inject` `remote.accessGrants`; Cordis отклонял вызов ошибкой `cannot get property "remote.accessGrants" without inject` (UI показывал «Ошибка Remote» / сообщение в Settings). Исправлено: namespace читается через `ctx.get('remote.accessGrants')` после `ctx.remote.$mount(...)`, а результат проверяется как `RemoteResult` с вложенным `{ ok: true }`. Зафиксировано в `AGENTS.md` и `docs/adr/0001-build-and-plugin-shape.md`.
+
+**Что не проверялось на Этапе 0:** интерактивная карточка подтверждения с вариантами гранта в реальном Web UI (карточка и варианты — Этап 3; на Этапе 0 проверен только вызов `ctx.userQuestions.ask` из pre-execute через тестовый ответчик) и e2e на `0.2.2-rc.1` (см. раздел 3).
+
+### 3. Выводы для следующих этапов
+
+- Точки `tools/pre-execute`, `ctx.tools.guard()`, `ctx.userQuestions.ask`, `SessionHeader`/`parentSession`, `settings.section`/`settings.configure`, header slot и owner-only Remote подтверждены на `0.3.0-rc.4`.
+- Вызов `ctx.userQuestions.ask` из `tools/pre-execute` работает; запасной путь с собственным answerer'ом/карточкой не требуется для доставки вопроса, но собственная карточка с 4 вариантами гранта всё равно нужна на Этапе 3 (штатный approval-intent поддерживает только пару approve/reject/remember, см. 1.6).
+- На Этапе 2: решить вопрос headless/fail-closed для `ask` (см. выше) и заменить ручной клиентский Remote-contribution/`ctx.get` на согласованную схему генерации Typert или зафиксировать ручную схему отдельным ADR.
