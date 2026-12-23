@@ -26,12 +26,12 @@
   - `./package.json`, `./locale/*.json` → статические файлы; `locale/en.json` и `locale/ru.json` содержат только `meta.title`/`meta.description` для inventory DSH (runtime-словари UI регистрируются через `ctx.locale.register`).
 - `dsh.manifestVersion: 1`, `dsh.client`: `{ platform: "web", inject: [...] }`. `inject` — **информационный** список пакетов-соседей для порядка/композиции клиентских записей (не Cordis DI); реальные зависимости объявляются в коде `export const inject` клиента. `immediately` не задаётся (обычный feature-плагин, не инфраструктурный row).
 - `dsh.bundle.patch` не задаётся: на Этапе 0 плагин подключается в тестовый профиль через `cordis.patch.yml`/`--patch` (`insert` с `id` и bare package name `dsh-access-grants`, чтобы `client-modules` привязал browser-half). Для будущей публикации bundle-патч можно добавить отдельно.
-- `peerDependencies`: `@deepseek-ai/cordis`, `@deepseek-ai/dsh-typert-protocol`, `react` (широкие диапазоны, покрывающие обе целевые версии). Секция `dependencies` отсутствует.
+- `peerDependencies`: `@deepseek-ai/cordis`, `@deepseek-ai/dsh-typert-protocol`, `react` (широкие диапазоны, покрывающие обе целевые версии). Секция `dependencies` отсутствует. На Этапе 2 добавлен peer `@deepseek-ai/schemastery` для Schemastery-схемы `Config` (решение зафиксировано в `docs/adr/0005-host-runtime-and-storage.md`).
 - `files`: `lib`, `locale`, `docs/adr`, `README.md`. `lib/` — артефакт сборки, в git не коммитится (`.gitignore`), создаётся `npm run build` и требуется для `verify:dsh`.
 
 ### 2. Форма host- и client-плагина
 
-- **Host** (`src/index.ts`): function-plugin с именованными экспортами `name`, `inject`, `apply`; **без default export**. `inject = ['tools']`; опциональный `settings` читается через `ctx.inject(['settings'], ...)`/`ctx.get('settings')`, остальные сервисы (`userQuestions`, `sessions`) — через `ctx.get` без жёсткого inject. `Config` (Schemastery) появится на Этапе 2 вместе с реальным конфигом; на Этапе 0 конфиг не требуется.
+- **Host** (`src/index.ts`): function-plugin с именованными экспортами `name`, `inject`, `Config`, `apply`; **без default export**. `inject = ['tools']`; опциональный `settings` читается через `ctx.inject(['settings'], ...)`/`ctx.get('settings')`, остальные сервисы (`userQuestions`, `sessions`, `typertGateway`) — через `ctx.get` без жёсткого inject. `Config` (Schemastery) добавлен на Этапе 2 (см. ADR 0005).
 - **Client** (`src/client/index.ts`): именованные экспорты `name`, `inject`, `apply`; `inject = ['slots', 'locale', 'remote']`. Регистрирует словари `en`/`ru`, header-chip в `conversation.session.header.actions` и страницу в `settings.section`, монтирует Remote-contribution через `ctx.remote.$mount`.
 - Штатный `conversation.input.permission` не затрагивается.
 
@@ -80,7 +80,7 @@ Runtime-код не импортирует типы DSH как значения 
 
 - `npm run check` = `typecheck` → `node --test test/*.test.mjs` → `build` → `check:zero-deps` → `check:banned-apis`.
 - Юнит-тесты чистых модулей импортируют `src/*.ts` напрямую (Node 24+ type stripping), без дополнительного сборщика тестов.
-- `npm run verify:dsh` (`scripts/verify-dsh.mjs` + `test/fixtures/stage0-driver.mjs`) поднимает изолированный `DSH_HOME`, временный профиль `stage0` с локальным DSH `0.3.0-rc.4`, вставляет плагин и драйвер через `cordis.patch.yml`, запускает реальный web-процесс и проверяет composable-точки; результат — JSON-отчёт.
+- `npm run verify:dsh` (`scripts/verify-dsh.mjs` + `test/fixtures/stage2-driver.mjs`) поднимает изолированный `DSH_HOME`, временный профиль `stage2` с локальным DSH `0.3.0-rc.4`, вставляет плагин и драйвер через `cordis.patch.yml`, запускает реальные web-процессы (включая перезапуск/resume) и проверяет точки расширения и сценарии Этапа 2; результат — JSON-отчёт. Исторический драйвер Этапа 0 заменён.
 
 ## Рассмотренные альтернативы
 
