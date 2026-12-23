@@ -11,7 +11,8 @@ import type { ClientContext } from '../dsh-types.ts'
 import { en, ru } from './locales.ts'
 import { mountRemote } from './remote.ts'
 import { AccessGrantsClient, createSessionListSource } from './store.ts'
-import { ApprovalCard, selectAccessGrantsApproval } from './ui/ApprovalCard.tsx'
+import { selectAccessGrantsApproval } from './approval-select.ts'
+import { ApprovalCard } from './ui/ApprovalCard.tsx'
 import { HeaderChip } from './ui/HeaderChip.tsx'
 import { SettingsPage } from './ui/SettingsPage.tsx'
 import { injectStyles } from './ui/styles.ts'
@@ -38,7 +39,8 @@ function activeLocale(ctx: ClientContext): 'en' | 'ru' {
  * @param ctx - client Cordis context.
  */
 export async function apply(ctx: ClientContext): Promise<void> {
-  await mountRemote(ctx)
+  const disposeRemote = await mountRemote(ctx)
+  ctx.effect(() => disposeRemote, 'access-grants: remote contribution')
 
   ctx.effect(() => ctx.locale.register(NS, { en, ru }), 'access-grants: dictionaries')
   const t = ctx.locale.bind(NS)

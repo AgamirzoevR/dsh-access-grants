@@ -8,71 +8,21 @@ import {
   type KeyboardEvent,
   type ReactElement,
 } from 'react'
-import { ACCESS_GRANTS_APPROVAL_ID, isApprovalMetadata } from '../../shared/approval.ts'
+import { ACCESS_GRANTS_APPROVAL_ID } from '../../shared/approval.ts'
 import type { AccessGrantsClient } from '../store.ts'
+import type { PendingQuestionLike } from '../approval-select.ts'
 import {
   buildApprovalCardData,
   effectLabel,
   errorText,
-  formatTtl,
-  type ApprovalQuestionLike,
   type ApprovalChoiceView,
   type Translate,
 } from '../model.ts'
-
-/** Structural view of DSH's public PendingQuestion carrier (no runtime import). */
-export interface PendingQuestionSnapshot {
-  readonly closed?: boolean
-  readonly channel?: 'waterfall' | 'rpc' | 'none'
-  readonly state?: 'open' | 'continued'
-}
-
-export interface PendingQuestionLike {
-  readonly kind?: string
-  readonly key?: string
-  readonly sessionId?: string
-  readonly questions?: readonly ApprovalQuestionLike[]
-  readonly dismissal?: 'hide' | 'cancel'
-  snapshot(): PendingQuestionSnapshot
-  subscribe(listener: () => void): () => void
-  answer(answer: { readonly answers: readonly { readonly id: string; readonly selected: readonly string[] }[] }): Promise<void>
-  dismiss(): Promise<void>
-}
 
 export interface ApprovalCardProps {
   readonly t: Translate
   readonly matched: PendingQuestionLike
   readonly client: AccessGrantsClient
-}
-
-function isPendingQuestion(value: unknown): value is PendingQuestionLike {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const candidate = value as Partial<PendingQuestionLike>
-  return Array.isArray(candidate.questions)
-    && typeof candidate.answer === 'function'
-    && typeof candidate.dismiss === 'function'
-    && typeof candidate.snapshot === 'function'
-    && typeof candidate.subscribe === 'function'
-}
-
-function questionMatches(question: ApprovalQuestionLike): boolean {
-  if (question.id !== ACCESS_GRANTS_APPROVAL_ID) return false
-  if (!isApprovalMetadata(question.accessGrantsApproval)) return false
-  const metadata = question.accessGrantsApproval
-  const options = question.options ?? []
-  if (options.length !== metadata.options.length) return false
-  return metadata.options.every((option, index) => options[index]?.label === option.label)
-}
-
-/** Chain selector: matches only our marked approval question; everything else delegates to DSH. */
-export function selectAccessGrantsApproval(owner: { readonly pendingInteraction?: unknown }): PendingQuestionLike | null {
-  const candidate = owner.pendingInteraction
-  if (!isPendingQuestion(candidate)) return null
-  if (candidate.kind !== undefined && candidate.kind !== 'question') return null
-  if (!Array.isArray(candidate.questions) || candidate.questions.length !== 1) return null
-  const question = candidate.questions[0]
-  if (question === undefined || !questionMatches(question)) return null
-  return candidate
 }
 
 function ApprovalFlow(props: {
@@ -91,8 +41,8 @@ function ApprovalFlow(props: {
     ?? cardData?.choices.find(choice => choice.kind === 'deny')
   const [selectedHostLabel, setSelectedHostLabel] = useState<string>(initialChoice?.hostLabel ?? '')
   const [busy, setBusy] = useState<'answer' | 'cancel' | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [sent, setSent] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+  const [outcome, setOutcome] = useState<'sent' | 'cancelled' | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -111,31 +61,35 @@ function ApprovalFlow(props: {
   const allowChoices = choices.filter(choice => choice.kind !== 'deny')
   const selected = choices.find(choice => choice.hostLabel === selectedHostLabel) ?? initialChoice
   const closed = snapshot.closed === true
+  const locked = busy !== null || closed || outcome !== null
 
   const submit = async (choice: ApprovalChoiceView | undefined): Promise<void> => {
-    if (choice === undefined || busy !== null || closed || sent) return
+    if (choice === undefined || locked) return
     setBusy('answer')
     setError(null)
     try {
       await pending.answer({ answers: [{ id: ACCESS_GRANTS_APPROVAL_ID, selected: [choice.hostLabel] }] })
-      setSent(true)
+      setOutcome('sent')
+      setBusy(null)
       if (typeof pending.sessionId === 'string' && pending.sessionId.length > 0) {
         client.refreshSessionSoon(pending.sessionId)
       }
     } catch (cause: unknown) {
-      setError(errorText(cause, t))
+      setError(cause)
       setBusy(null)
     }
   }
 
   const cancel = async (): Promise<void> => {
-    if (busy !== null || closed || sent) return
+    if (locked) return
     setBusy('cancel')
     setError(null)
     try {
       await pending.dismiss()
+      setOutcome('cancelled')
+      setBusy(null)
     } catch (cause: unknown) {
-      setError(errorText(cause, t))
+      setError(cause)
       setBusy(null)
     }
   }
@@ -177,7 +131,7 @@ function ApprovalFlow(props: {
             className="ag-btn ag-btn--ghost ag-btn--sm"
             aria-label={t('common.cancel')}
             title={t('common.cancel')}
-            disabled={busy !== null || closed || sent}
+            disabled={locked}
             data-access-grants="approval-cancel"
             onClick={() => { void cancel() }}
           >
@@ -185,7 +139,7 @@ function ApprovalFlow(props: {
           </button>
         </div>
         <div className="ag-approval-detail">{detailLines.join('\n')}</div>
-        <fieldset className="ag-approval-options" disabled={busy !== null || closed || sent}>
+        <fieldset className="ag-approval-options" disabled={locked}>
           <legend>{t('approval.legend')}</legend>
           {allowChoices.map((choice) => {
             const checked = selected?.hostLabel === choice.hostLabel
@@ -211,18 +165,21 @@ function ApprovalFlow(props: {
         </fieldset>
         <div className="ag-subtle">{t('approval.defaultHint')}</div>
         <div className="ag-subtle">{t('approval.secureNote')}</div>
-        {closed || snapshot.state === 'continued'
+        {outcome === null && (closed || snapshot.state === 'continued')
           ? <div className="ag-alert ag-alert--warn" role="status">{t('approval.expired')}</div>
           : null}
-        {sent ? <div className="ag-alert ag-alert--ok" role="status">{t('approval.sent')}</div> : null}
-        {error === null ? null : <div className="ag-alert ag-alert--error" role="alert">{error}</div>}
+        {outcome === 'sent' ? <div className="ag-alert ag-alert--ok" role="status">{t('approval.sent')}</div> : null}
+        {outcome === 'cancelled'
+          ? <div className="ag-alert ag-alert--warn" role="status">{t('approval.cancelled')}</div>
+          : null}
+        {error === null ? null : <div className="ag-alert ag-alert--error" role="alert">{errorText(error, t)}</div>}
         <div className="ag-approval-footer">
           <span className="ag-subtle">{t('approval.waiting')}</span>
           <div className="ag-approval-actions">
             <button
               type="button"
               className="ag-btn ag-btn--danger"
-              disabled={busy !== null || closed || sent || deny === undefined}
+              disabled={locked || deny === undefined}
               data-access-grants="approval-deny"
               onClick={() => { void submit(deny) }}
             >
@@ -231,7 +188,7 @@ function ApprovalFlow(props: {
             <button
               type="button"
               className="ag-btn ag-btn--primary"
-              disabled={busy !== null || closed || sent || selected === undefined}
+              disabled={locked || selected === undefined}
               data-access-grants="approval-confirm"
               onClick={() => { void submit(selected) }}
             >
@@ -239,13 +196,7 @@ function ApprovalFlow(props: {
                 ? t('approval.sent')
                 : selected === undefined
                   ? t('approval.confirm', { choice: '' })
-                  : selected.kind === 'once'
-                    ? t('approval.once')
-                    : selected.kind === 'deny'
-                      ? t('approval.deny')
-                      : selected.ttl === 'session'
-                        ? t('approval.ttlSession')
-                        : t('approval.ttl', { duration: formatTtl(selected.ttl ?? '', t) })}
+                  : selected.label}
             </button>
           </div>
         </div>

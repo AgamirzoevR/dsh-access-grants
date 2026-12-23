@@ -19,8 +19,10 @@ export const en = {
   // Session header chip and popover.
   'header.chip': 'Access: {count}',
   'header.chip.expiring': 'Access: {count} · expiring soon',
+  'header.chip.error': 'Access: error',
   'header.aria': 'Access grants: {count} active',
   'header.ariaExpiring': 'Access grants: {count} active, expiring soon',
+  'header.ariaError': 'Access grants: failed to load',
   'header.title': 'Session access grants',
   'panel.title': 'Session access',
   'panel.subtitle': 'Active grants for this session',
@@ -32,6 +34,7 @@ export const en = {
   'panel.revokeAll': 'Revoke all',
   'panel.openSettings': 'Open settings',
   'panel.policyUnavailable': 'Policy is not loaded; tool calls are denied until the policy is fixed.',
+  'panel.policyError': 'Policy error; the previous valid policy remains active.',
   'panel.loading': 'Loading access grants…',
   'panel.error': 'Unable to load access grants: {message}',
   'panel.actionError': 'Action failed: {message}',
@@ -51,7 +54,7 @@ export const en = {
 
   // Grants.
   'grant.rule': 'Rule',
-  'grant.scope': 'Scope',
+  'grant.scope': 'Subject scope',
   'grant.capability': 'Allowed',
   'grant.paths': 'Paths',
   'grant.noPaths': 'No path restrictions',
@@ -294,8 +297,10 @@ export const ru: Record<LocaleKey, string> = {
 
   'header.chip': 'Права: {count}',
   'header.chip.expiring': 'Права: {count} · скоро истекают',
+  'header.chip.error': 'Права: ошибка',
   'header.aria': 'Права доступа: активно {count}',
   'header.ariaExpiring': 'Права доступа: активно {count}, скоро истекают',
+  'header.ariaError': 'Права доступа: ошибка загрузки',
   'header.title': 'Права доступа сессии',
   'panel.title': 'Права сессии',
   'panel.subtitle': 'Активные гранты этой сессии',
@@ -307,6 +312,7 @@ export const ru: Record<LocaleKey, string> = {
   'panel.revokeAll': 'Отозвать все',
   'panel.openSettings': 'Открыть настройки',
   'panel.policyUnavailable': 'Политика не загружена; вызовы инструментов отклоняются до исправления политики.',
+  'panel.policyError': 'Ошибка политики; продолжает действовать предыдущая корректная политика.',
   'panel.loading': 'Загрузка прав доступа…',
   'panel.error': 'Не удалось загрузить права доступа: {message}',
   'panel.actionError': 'Действие не выполнено: {message}',
@@ -325,7 +331,7 @@ export const ru: Record<LocaleKey, string> = {
   'panel.settings.error': 'Не удалось сохранить настройки: {message}',
 
   'grant.rule': 'Правило',
-  'grant.scope': 'Область',
+  'grant.scope': 'Область субъекта',
   'grant.capability': 'Разрешено',
   'grant.paths': 'Пути',
   'grant.noPaths': 'Без ограничения путей',

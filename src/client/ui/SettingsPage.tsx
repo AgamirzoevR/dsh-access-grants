@@ -6,9 +6,11 @@ import {
   useMemo,
   useState,
   useSyncExternalStore,
+  type Dispatch,
   type ReactElement,
+  type SetStateAction,
 } from 'react'
-import type { Action, Policy, ValidationIssue } from '../../core/index.ts'
+import { isAction, type Policy, type ValidationIssue } from '../../core/index.ts'
 import {
   normalizeSessionOptions,
   type AccessGrantsClient,
@@ -28,6 +30,8 @@ import {
   formatDateTime,
   formatRemaining,
   formatTtl,
+  grantIsActiveAt,
+  grantRemainingUses,
   localizePolicyError,
   profileDisplayTitle,
   scopeLabel,
@@ -49,10 +53,9 @@ const EMPTY_SESSION_SOURCE: SessionSource = {
 
 type BusyKind = 'validate' | 'save' | 'reload' | null
 
-interface Notice {
-  readonly kind: 'ok' | 'warn' | 'error'
-  readonly text: string
-}
+type Notice =
+  | { readonly kind: 'ok' | 'warn'; readonly key: string; readonly params?: Readonly<Record<string, unknown>> }
+  | { readonly kind: 'error'; readonly error: unknown }
 
 interface SessionListStateLike {
   readonly byId?: unknown
@@ -77,12 +80,12 @@ function PolicyEditor(props: {
   readonly locale: 'en' | 'ru'
   readonly tenantId: string
   readonly policyView: PolicyView | null
-  readonly setPolicyView: (value: PolicyView | null) => void
+  readonly setPolicyView: Dispatch<SetStateAction<PolicyView | null>>
   readonly text: string
   readonly setText: (value: string) => void
   readonly baseline: string
   readonly setBaseline: (value: string) => void
-  readonly loadError: string | null
+  readonly loadError: unknown
 }): ReactElement {
   const {
     t, client, locale, tenantId, policyView, setPolicyView, text, setText, baseline, setBaseline, loadError,
@@ -121,13 +124,15 @@ function PolicyEditor(props: {
     try {
       const result = await client.validatePolicy(text)
       if (result.ok) {
-        setNotice({ kind: 'ok', text: t('settings.policy.valid', { hash: result.hash }) })
+        setPolicyView(prev => prev === null ? prev : { ...prev, error: null, errorAt: null })
+        setNotice({ kind: 'ok', key: 'settings.policy.valid', params: { hash: result.hash } })
       } else {
         setHostError(result.error)
         setIssues(result.error.issues ?? [])
+        setNotice({ kind: 'warn', key: 'settings.policy.oldActive' })
       }
     } catch (error: unknown) {
-      setNotice({ kind: 'error', text: errorText(error, t) })
+      setNotice({ kind: 'error', error })
     } finally {
       setBusy(null)
     }
@@ -144,16 +149,16 @@ function PolicyEditor(props: {
       if (result.ok) {
         setText(result.text)
         setBaseline(result.text)
-        setNotice({ kind: 'ok', text: t('settings.policy.saved', { hash: result.hash }) })
+        setNotice({ kind: 'ok', key: 'settings.policy.saved', params: { hash: result.hash } })
         await refreshPolicyView()
         client.notifyPolicyChanged()
       } else {
         setHostError(result.error)
         setIssues(result.error.issues ?? [])
-        setNotice({ kind: 'warn', text: t('settings.policy.oldActive') })
+        setNotice({ kind: 'warn', key: 'settings.policy.oldActive' })
       }
     } catch (error: unknown) {
-      setNotice({ kind: 'error', text: errorText(error, t) })
+      setNotice({ kind: 'error', error })
     } finally {
       setBusy(null)
     }
@@ -171,17 +176,17 @@ function PolicyEditor(props: {
       if (result.ok) {
         setText(result.text)
         setBaseline(result.text)
-        setNotice({ kind: 'ok', text: t('settings.policy.reloaded', { hash: result.hash }) })
+        setNotice({ kind: 'ok', key: 'settings.policy.reloaded', params: { hash: result.hash } })
         await refreshPolicyView()
         client.notifyPolicyChanged()
       } else {
         setHostError(result.error)
         setIssues(result.error.issues ?? [])
-        setNotice({ kind: 'warn', text: t('settings.policy.reloadFailed') })
+        setNotice({ kind: 'warn', key: 'settings.policy.reloadFailed' })
         await refreshPolicyView()
       }
     } catch (error: unknown) {
-      setNotice({ kind: 'error', text: errorText(error, t) })
+      setNotice({ kind: 'error', error })
     } finally {
       setBusy(null)
     }
@@ -238,7 +243,7 @@ function PolicyEditor(props: {
         </Alert>
       ) : null}
       {showNoPolicy ? <Alert kind="warn">{t('settings.policy.noPolicy')}</Alert> : null}
-      {loadError === null ? null : <Alert kind="error">{loadError}</Alert>}
+      {loadError === null ? null : <Alert kind="error">{errorText(loadError, t)}</Alert>}
       {currentError === null ? null : (
         <Alert kind="error">
           {currentIssues.length > 0
@@ -247,7 +252,13 @@ function PolicyEditor(props: {
           <IssueList issues={currentIssues} t={t} />
         </Alert>
       )}
-      {notice === null ? null : <Alert kind={notice.kind}>{notice.text}</Alert>}
+      {notice === null
+        ? null
+        : (
+          <Alert kind={notice.kind}>
+            {'error' in notice ? errorText(notice.error, t) : t(notice.key, notice.params)}
+          </Alert>
+        )}
       <textarea
         className="ag-textarea"
         aria-label={t('settings.policy.editorAria')}
@@ -255,7 +266,12 @@ function PolicyEditor(props: {
         spellCheck={false}
         value={text}
         disabled={busy === 'save' || busy === 'reload'}
-        onChange={(event) => { setText(event.target.value) }}
+        onChange={(event) => {
+          setText(event.target.value)
+          setNotice(null)
+          setHostError(null)
+          setIssues([])
+        }}
       />
     </section>
   )
@@ -319,7 +335,7 @@ function GrantsCard(props: {
   const { t, client, locale, sessions } = props
   const [selectedId, setSelectedId] = useState('')
   const [busyGrantId, setBusyGrantId] = useState<string | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<{ readonly code: string; readonly message: string } | null>(null)
 
   useEffect(() => {
     if (sessions.length === 0) {
@@ -343,7 +359,7 @@ function GrantsCard(props: {
   )
   const snapshot = state.snapshot
   const grants: readonly GrantView[] = snapshot?.grants ?? []
-  const now = useNow(15_000)
+  const now = useNow()
 
   const revoke = async (grant: GrantView): Promise<void> => {
     if (selectedId === '') return
@@ -351,7 +367,7 @@ function GrantsCard(props: {
     setActionError(null)
     try {
       const result = await client.revokeGrant(selectedId, grant.id)
-      if (!result.ok) setActionError(errorText({ code: result.code, message: result.message }, t))
+      if (!result.ok) setActionError({ code: result.code, message: result.message })
     } finally {
       setBusyGrantId(null)
     }
@@ -390,7 +406,7 @@ function GrantsCard(props: {
         </div>
       </div>
       {sessions.length === 0 ? <div className="ag-subtle">{t('settings.grants.noSessions')}</div> : null}
-      {actionError === null ? null : <Alert kind="error">{actionError}</Alert>}
+      {actionError === null ? null : <Alert kind="error">{errorText(actionError, t)}</Alert>}
       {state.error !== null ? <Alert kind="error">{errorText(state.error, t)}</Alert> : null}
       {selectedId !== '' ? (
         <div className="ag-subtle">
@@ -420,8 +436,8 @@ function GrantsCard(props: {
             </thead>
             <tbody>
               {grants.map(grant => {
-                const active = grant.status === 'active' && !grant.revoked
-                const statusClass = active ? 'ok' : grant.status === 'revoked' || grant.revoked ? 'danger' : 'warn'
+                const active = grantIsActiveAt(grant, now)
+                const statusClass = active ? 'ok' : grant.revoked || grant.status === 'revoked' ? 'danger' : 'warn'
                 return (
                   <tr key={grant.id} data-grant-id={grant.id}>
                     <td className="ag-code">{grant.ruleId}</td>
@@ -440,7 +456,7 @@ function GrantsCard(props: {
                           : `${formatDateTime(grant.expiresAt, locale)} · ${formatRemaining(grant.expiresAt, now, t)}`}
                       </div>
                     </td>
-                    <td>{t('grant.remainingUses', { remaining: Math.max(0, grant.maxUses - grant.usesUsed), max: grant.maxUses })}</td>
+                    <td>{t('grant.remainingUses', { remaining: grantRemainingUses(grant), max: grant.maxUses })}</td>
                     <td>
                       <div>{sourceLabel(grant.source, t)}</div>
                       <div className="ag-subtle">{t('grant.issuedBy', { actor: actorLabel(grant.issuedBy, t), time: formatDateTime(grant.issuedAt, locale) })}</div>
@@ -477,7 +493,7 @@ function AuditCard(props: {
   const { t, client, locale } = props
   const [entries, setEntries] = useState<readonly unknown[] | null>(null)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ readonly code: string; readonly message: string } | null>(null)
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true)
@@ -485,17 +501,15 @@ function AuditCard(props: {
     try {
       const result = await client.loadAudit(200)
       if (result.ok) setEntries(result.value)
-      else setError(t('settings.audit.error', { message: result.message }))
+      else setError({ code: result.code, message: result.message })
     } finally {
       setLoading(false)
     }
-  }, [client, t])
+  }, [client])
 
   useEffect(() => {
     void load()
-    // Initial load only; refreshes are explicit or after actions.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client])
+  }, [load])
 
   const rows = useMemo(() => entries ?? [], [entries])
   return (
@@ -512,7 +526,9 @@ function AuditCard(props: {
           {loading ? t('settings.audit.loading') : t('settings.audit.load')}
         </button>
       </div>
-      {error === null ? null : <Alert kind="error">{error}</Alert>}
+      {error === null
+        ? null
+        : <Alert kind="error">{t('settings.audit.error', { message: errorText(error, t) })}</Alert>}
       {entries !== null && rows.length === 0 ? <div className="ag-subtle">{t('settings.audit.empty')}</div> : null}
       {rows.length > 0 ? (
         <div className="ag-table-wrap">
@@ -542,7 +558,7 @@ function AuditCard(props: {
                     <td className="ag-code">{Number.isFinite(at) && at > 0 ? formatDateTime(at, locale) : atText || '—'}</td>
                     <td>{auditTypeLabel(type, t)}</td>
                     <td className="ag-code">{auditField(entry, 'code') || auditField(entry, 'reasonCode') || '—'}</td>
-                    <td>{action === '' ? '—' : actionLabel(action as Action, t)}</td>
+                    <td>{action === '' ? '—' : isAction(action) ? actionLabel(action, t) : action}</td>
                     <td className="ag-code">{auditField(entry, 'tool') || '—'}</td>
                     <td className="ag-code">{auditField(entry, 'ruleId') || '—'}</td>
                     <td className="ag-code">{auditField(entry, 'sessionId') || '—'}</td>
@@ -570,7 +586,7 @@ function SettingsPageView(props: SettingsPageProps & { readonly sessions: readon
   const [policyView, setPolicyView] = useState<PolicyView | null>(null)
   const [text, setText] = useState('')
   const [baseline, setBaseline] = useState('')
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<unknown>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -585,12 +601,11 @@ function SettingsPageView(props: SettingsPageProps & { readonly sessions: readon
         setBaseline(source)
         setLoadError(null)
       } catch (error: unknown) {
-        if (!cancelled) setLoadError(errorText(error, t))
+        if (!cancelled) setLoadError(error)
       }
     }
     void load()
     return () => { cancelled = true }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client])
 
   return (

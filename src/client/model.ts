@@ -4,6 +4,7 @@
  * settings drafts. No React, DOM, DSH or Node APIs live here.
  */
 
+import { ACTION_STRICTNESS, isAction } from '../core/index.ts'
 import type {
   Action,
   Grant,
@@ -94,10 +95,10 @@ export interface SettingsDraft {
 
 const EXPIRING_SOON_MS = 5 * 60_000
 const ACTIONS: readonly Action[] = ['allow', 'ask', 'deny']
-const ACTION_STRICTNESS: Readonly<Record<Action, number>> = { allow: 1, ask: 2, deny: 3 }
 const DURATION_PATTERN = /^([1-9][0-9]{0,8})(ms|s|m|h|d)$/
 
-function grantRemainingUses(grant: GrantView): number {
+/** Remaining uses of a grant, preferring the host-computed snapshot value. */
+export function grantRemainingUses(grant: GrantView): number {
   if (typeof grant.remainingUses === 'number' && Number.isFinite(grant.remainingUses)) {
     return Math.max(0, grant.remainingUses)
   }
@@ -236,13 +237,6 @@ export function auditTypeLabel(type: string, t: Translate): string {
   return localizedOr(`audit.type.${type}`, type, t)
 }
 
-function stringParam(params: Readonly<Record<string, unknown>> | undefined, key: string, fallback: string): string {
-  const value = params?.[key]
-  return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
-    ? String(value)
-    : fallback
-}
-
 function hasUnresolvedPlaceholder(text: string): boolean {
   return /\{[A-Za-z0-9_]+\}/.test(text)
 }
@@ -293,7 +287,7 @@ export function settingsDraftFrom(settings: SessionSettings | null, policy: Poli
   const tightenings: Record<string, Action | ''> = {}
   if (settings !== null && Array.isArray(settings.tightenings)) {
     for (const tightening of settings.tightenings) {
-      if (typeof tightening?.ruleId === 'string' && ACTIONS.includes(tightening.action)) {
+      if (typeof tightening?.ruleId === 'string' && isAction(tightening.action)) {
         tightenings[tightening.ruleId] = tightening.action
       }
     }
@@ -320,7 +314,7 @@ export function buildSessionSettingsUpdate(
   for (const rule of policy.rules) {
     const chosen = draft.tightenings[rule.id]
     if (chosen === undefined || chosen === '') continue
-    if (!ACTIONS.includes(chosen)) continue
+    if (!isAction(chosen)) continue
     if (chosen === rule.action) continue
     if (!ruleActionChoices(rule.action).includes(chosen)) continue
     tightenings.push({ ruleId: rule.id, action: chosen })
@@ -346,29 +340,34 @@ export function approvalChoiceLabel(kind: ApprovalChoiceKind, ttl: string | unde
 }
 
 /**
+ * Whether a user-question item is a plugin-owned approval question whose
+ * metadata matches the offered option labels. Any mismatch means the generic
+ * DSH question card must handle it instead.
+ */
+export function isAccessGrantsApprovalQuestion(question: ApprovalQuestionLike): boolean {
+  if (question.id !== ACCESS_GRANTS_APPROVAL_ID) return false
+  if (!isApprovalMetadata(question.accessGrantsApproval)) return false
+  const metadata = question.accessGrantsApproval
+  const offered = question.options ?? []
+  if (offered.length !== metadata.options.length) return false
+  return metadata.options.every((option, index) => offered[index]?.label === option.label)
+}
+
+/**
  * Validate and project an approval question for the dedicated card.
  * Returns null whenever the question is not ours or metadata does not match
  * the offered option labels, letting DSH's generic card handle it instead.
  */
 export function approvalChoices(question: ApprovalQuestionLike, t: Translate): ApprovalChoiceView[] | null {
-  if (question.id !== ACCESS_GRANTS_APPROVAL_ID) return null
+  if (!isAccessGrantsApprovalQuestion(question)) return null
   if (!isApprovalMetadata(question.accessGrantsApproval)) return null
   const metadata = question.accessGrantsApproval
-  const offered = question.options ?? []
-  if (offered.length !== metadata.options.length) return null
-  const choices: ApprovalChoiceView[] = []
-  for (const [index, option] of metadata.options.entries()) {
-    const offeredOption = offered[index]
-    if (offeredOption === undefined || offeredOption.label !== option.label) return null
-    const choice: ApprovalChoiceView = {
-      kind: option.kind,
-      label: approvalChoiceLabel(option.kind, option.ttl, t),
-      hostLabel: option.label,
-      ...(option.ttl === undefined ? {} : { ttl: option.ttl }),
-    }
-    choices.push(choice)
-  }
-  return choices
+  return metadata.options.map((option): ApprovalChoiceView => ({
+    kind: option.kind,
+    label: approvalChoiceLabel(option.kind, option.ttl, t),
+    hostLabel: option.label,
+    ...(option.ttl === undefined ? {} : { ttl: option.ttl }),
+  }))
 }
 
 /** Build full card data or null when the approval question must fall back to the generic card. */
@@ -416,16 +415,23 @@ export function auditDetailText(entry: unknown): string {
   }
 }
 
-/** Format an issue code for a compact audit/status label. */
-export function issueSummary(issue: ValidationIssue, t: Translate): string {
-  const text = localizeIssue(issue, t)
-  return `${issue.path}: ${text}`
-}
-
 export function safeMessage(error: unknown, fallback: string): string {
   if (error instanceof Error && error.message.length > 0) return error.message
   if (typeof error === 'string' && error.length > 0) return error
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    const message = (error as { readonly message?: unknown }).message
+    if (typeof message === 'string' && message.length > 0) return message
+  }
   return fallback
+}
+
+function translateErrorCode(code: string, params: Record<string, unknown>, t: Translate): string | null {
+  const keys = [`error.${code}`, `error.${code.toLowerCase()}`]
+  for (const key of keys) {
+    const localized = t(key, params)
+    if (localized !== key && !hasUnresolvedPlaceholder(localized)) return localized
+  }
+  return null
 }
 
 /** Localize a thrown client/Remote error by its machine code, keeping the detail. */
@@ -434,16 +440,11 @@ export function errorText(error: unknown, t: Translate): string {
   const code = record !== undefined && typeof record.code === 'string' ? record.code : ''
   const message = safeMessage(error, '')
   if (code.length > 0) {
-    const key = `error.${code}`
-    const localized = t(key, { message })
-    if (localized !== key && !hasUnresolvedPlaceholder(localized)) {
+    const localized = translateErrorCode(code, { message }, t)
+    if (localized !== null) {
       return message.length > 0 && !localized.includes(message) ? `${localized} (${message})` : localized
     }
   }
   const detail = message.length > 0 ? message : (code.length > 0 ? code : t('common.unknown'))
   return t('error.request_failed', { message: detail })
-}
-
-export function stringField(record: Readonly<Record<string, unknown>>, key: string): string {
-  return stringParam(record, key, '')
 }

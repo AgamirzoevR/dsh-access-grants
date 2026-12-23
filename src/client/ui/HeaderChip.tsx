@@ -29,7 +29,7 @@ export function HeaderChip(props: HeaderChipProps): ReactElement {
   const { t, sessionId, client, getLocale } = props
   const source = client.sessionSource(sessionId)
   const state = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
-  const now = useNow(15_000)
+  const now = useNow()
   const [open, setOpen] = useState(false)
   const [position, setPosition] = useState<CSSProperties>({ visibility: 'hidden' })
   const buttonRef = useRef<HTMLButtonElement | null>(null)
@@ -37,13 +37,18 @@ export function HeaderChip(props: HeaderChipProps): ReactElement {
   const panelId = useId()
   const locale = getLocale()
 
+  const failed = state.error !== null
   const summary = summarizeGrants(state.snapshot?.grants ?? [], now)
-  const label = summary.expiringSoon
-    ? t('header.chip.expiring', { count: summary.activeCount })
-    : t('header.chip', { count: summary.activeCount })
-  const ariaLabel = summary.expiringSoon
-    ? t('header.ariaExpiring', { count: summary.activeCount })
-    : t('header.aria', { count: summary.activeCount })
+  const label = failed
+    ? t('header.chip.error')
+    : summary.expiringSoon
+      ? t('header.chip.expiring', { count: summary.activeCount })
+      : t('header.chip', { count: summary.activeCount })
+  const ariaLabel = failed
+    ? t('header.ariaError')
+    : summary.expiringSoon
+      ? t('header.ariaExpiring', { count: summary.activeCount })
+      : t('header.aria', { count: summary.activeCount })
 
   const refresh = useCallback((): void => {
     void client.refreshSession(sessionId)
@@ -130,11 +135,12 @@ export function HeaderChip(props: HeaderChipProps): ReactElement {
         type="button"
         className={[
           'ag-chip',
-          summary.activeCount > 0 ? 'ag-chip--active' : '',
-          summary.expiringSoon ? 'ag-chip--expiring' : '',
+          failed ? 'ag-chip--error' : '',
+          !failed && summary.activeCount > 0 ? 'ag-chip--active' : '',
+          !failed && summary.expiringSoon ? 'ag-chip--expiring' : '',
         ].filter(Boolean).join(' ')}
         data-access-grants="header-chip"
-        data-state={summary.activeCount === 0 ? 'empty' : summary.expiringSoon ? 'expiring' : 'active'}
+        data-state={failed ? 'error' : summary.activeCount === 0 ? 'empty' : summary.expiringSoon ? 'expiring' : 'active'}
         aria-label={ariaLabel}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -142,7 +148,7 @@ export function HeaderChip(props: HeaderChipProps): ReactElement {
         title={t('header.title')}
         onClick={() => { setOpen(value => !value) }}
       >
-        {summary.activeCount > 0 ? <span className="ag-chip-dot" aria-hidden="true" /> : null}
+        {!failed && summary.activeCount > 0 ? <span className="ag-chip-dot" aria-hidden="true" /> : null}
         <span>{label}</span>
       </button>
       {open

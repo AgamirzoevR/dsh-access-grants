@@ -47,6 +47,10 @@ export const STYLES = `
   border-color: var(--dsw-alias-state-warn-primary, #9a6700);
   color: var(--dsw-alias-state-warn-label, #9a6700);
 }
+.ag-chip--error {
+  border-color: var(--dsw-alias-state-error-primary, #cf222e);
+  color: var(--dsw-alias-state-error-primary, #cf222e);
+}
 .ag-chip-dot {
   width: 6px;
   height: 6px;

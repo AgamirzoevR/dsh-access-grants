@@ -8,9 +8,11 @@ import {
   actorLabel,
   buildSessionSettingsUpdate,
   effectLabel,
+  errorText,
   formatDateTime,
   formatRemaining,
   formatTtl,
+  grantRemainingUses,
   localizePolicyError,
   profileDisplayTitle,
   ruleActionChoices,
@@ -23,14 +25,7 @@ import {
   type SettingsDraft,
   type Translate,
 } from '../model.ts'
-import { Alert, IssueList, outcomeErrorText } from './common.tsx'
-
-function grantRemaining(grant: GrantView): number {
-  if (typeof grant.remainingUses === 'number' && Number.isFinite(grant.remainingUses)) {
-    return Math.max(0, grant.remainingUses)
-  }
-  return Math.max(0, grant.maxUses - grant.usesUsed)
-}
+import { Alert, IssueList } from './common.tsx'
 
 function GrantCard(props: {
   readonly grant: GrantView
@@ -66,7 +61,7 @@ function GrantCard(props: {
             : `${formatDateTime(grant.expiresAt, locale)} · ${formatRemaining(grant.expiresAt, now, t)}`}
         </span>
         <span className="ag-meta-label">{t('grant.remaining')}</span>
-        <span>{t('grant.remainingUses', { remaining: grantRemaining(grant), max: grant.maxUses })}</span>
+        <span>{t('grant.remainingUses', { remaining: grantRemainingUses(grant), max: grant.maxUses })}</span>
         <span className="ag-meta-label">{t('grant.source')}</span>
         <span>
           {sourceLabel(grant.source, t)} ·{' '}
@@ -96,13 +91,13 @@ function SessionSettingsEditor(props: {
   readonly settings: SessionSettings | null
   readonly locale: 'en' | 'ru'
   readonly t: Translate
-  readonly message: string | null
+  readonly message: 'saved' | 'cleared' | null
   readonly onChanged: (outcome: 'saved' | 'cleared') => void
 }): ReactElement {
   const { client, sessionId, policy, settings, locale, t, message, onChanged } = props
   const [draft, setDraft] = useState<SettingsDraft>(() => settingsDraftFrom(settings, policy))
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ readonly code: string; readonly message: string } | null>(null)
   const [issues, setIssues] = useState<readonly ValidationIssue[]>([])
 
   const save = async (next: SettingsDraft): Promise<void> => {
@@ -113,7 +108,7 @@ function SessionSettingsEditor(props: {
       const update = buildSessionSettingsUpdate(sessionId, next, policy)
       const result: ActionOutcome = await client.setSessionSettings(sessionId, update.settings)
       if (!result.ok) {
-        setError(outcomeErrorText(result, t))
+        setError({ code: result.code, message: result.message })
         setIssues(Array.isArray(result.issues) ? result.issues as ValidationIssue[] : [])
         return
       }
@@ -202,8 +197,10 @@ function SessionSettingsEditor(props: {
           {t('panel.settings.clear')}
         </button>
       </div>
-      {message === null ? null : <Alert kind="ok">{message}</Alert>}
-      {error === null ? null : <Alert kind="error">{error}</Alert>}
+      {message === null
+        ? null
+        : <Alert kind="ok">{t(message === 'cleared' ? 'panel.settings.cleared' : 'panel.settings.saved')}</Alert>}
+      {error === null ? null : <Alert kind="error">{errorText(error, t)}</Alert>}
       <IssueList issues={issues} t={t} />
     </div>
   )
@@ -225,8 +222,8 @@ export function SessionPanel(props: SessionPanelProps): ReactElement {
   const snapshot = state.snapshot
   const [busyGrantId, setBusyGrantId] = useState<string | null>(null)
   const [revokingAll, setRevokingAll] = useState(false)
-  const [actionError, setActionError] = useState<string | null>(null)
-  const [settingsMessage, setSettingsMessage] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<{ readonly code: string; readonly message: string } | null>(null)
+  const [settingsMessage, setSettingsMessage] = useState<'saved' | 'cleared' | null>(null)
 
   const summary = useMemo(
     () => summarizeGrants(snapshot?.grants ?? [], now),
@@ -240,7 +237,7 @@ export function SessionPanel(props: SessionPanelProps): ReactElement {
     setActionError(null)
     try {
       const result = await client.revokeGrant(sessionId, grant.id)
-      if (!result.ok) setActionError(outcomeErrorText(result, t))
+      if (!result.ok) setActionError({ code: result.code, message: result.message })
     } finally {
       setBusyGrantId(null)
     }
@@ -251,7 +248,7 @@ export function SessionPanel(props: SessionPanelProps): ReactElement {
     setActionError(null)
     try {
       const result = await client.revokeAll(sessionId)
-      if (!result.ok) setActionError(outcomeErrorText(result, t))
+      if (!result.ok) setActionError({ code: result.code, message: result.message })
     } finally {
       setRevokingAll(false)
     }
@@ -284,8 +281,18 @@ export function SessionPanel(props: SessionPanelProps): ReactElement {
           </Alert>
         )
         : null}
+      {snapshot !== null && snapshot.policy.ok && (snapshot.errors.policy ?? snapshot.policy.error) !== null
+        ? (
+          <Alert kind="warn">
+            <div>{t('panel.policyError')}</div>
+            <div className="ag-code">
+              {localizePolicyError((snapshot.errors.policy ?? snapshot.policy.error) as NonNullable<typeof snapshot.errors.policy>, t)}
+            </div>
+          </Alert>
+        )
+        : null}
       {snapshot?.errors.storage != null
-        ? <Alert kind="error"><span className="ag-code">{snapshot.errors.storage.code}</span>: {snapshot.errors.storage.message}</Alert>
+        ? <Alert kind="error">{errorText(snapshot.errors.storage, t)}</Alert>
         : null}
       {snapshot?.errors.audit != null
         ? <Alert kind="error">{snapshot.errors.audit}</Alert>
@@ -293,7 +300,7 @@ export function SessionPanel(props: SessionPanelProps): ReactElement {
       {state.error !== null
         ? <Alert kind="error">{t('panel.error', { message: state.error.message })}</Alert>
         : null}
-      {actionError !== null ? <Alert kind="error">{actionError}</Alert> : null}
+      {actionError !== null ? <Alert kind="error">{errorText(actionError, t)}</Alert> : null}
 
       <div className="ag-section">
         <div className="ag-row ag-row--between">
@@ -352,7 +359,7 @@ export function SessionPanel(props: SessionPanelProps): ReactElement {
               t={t}
               message={settingsMessage}
               onChanged={(outcome) => {
-                setSettingsMessage(outcome === 'cleared' ? t('panel.settings.cleared') : t('panel.settings.saved'))
+                setSettingsMessage(outcome)
                 void client.refreshSession(sessionId)
               }}
             />

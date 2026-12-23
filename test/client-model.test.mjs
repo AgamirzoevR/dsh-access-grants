@@ -6,12 +6,15 @@ import {
   approvalChoices,
   buildSessionSettingsUpdate,
   defaultApprovalChoice,
+  errorText,
   formatDateTime,
   formatDurationMs,
   formatRemaining,
   formatTtl,
   grantIsActiveAt,
   grantIsExpiringSoon,
+  grantRemainingUses,
+  isAccessGrantsApprovalQuestion,
   localizeIssue,
   localizePolicyError,
   profileDisplayTitle,
@@ -131,6 +134,10 @@ test('approvalChoices refuses metadata whose labels do not match offered options
   assert.equal(approvalChoices(tampered, translator('en')), null);
   assert.equal(approvalChoices({ ...question, id: 'other' }, translator('en')), null);
   assert.equal(approvalChoices({ ...question, accessGrantsApproval: undefined }, translator('en')), null);
+  assert.equal(isAccessGrantsApprovalQuestion(question), true);
+  assert.equal(isAccessGrantsApprovalQuestion(tampered), false);
+  assert.equal(isAccessGrantsApprovalQuestion({ ...question, id: 'other' }), false);
+  assert.equal(isAccessGrantsApprovalQuestion({ ...question, accessGrantsApproval: { ...question.accessGrantsApproval, options: [] } }), false);
 });
 
 test('summarizeGrants counts active grants and expiring-soon ones by wall clock', () => {
@@ -152,6 +159,7 @@ test('summarizeGrants counts active grants and expiring-soon ones by wall clock'
   assert.equal(grantIsActiveAt(grants[0], now), true);
   assert.equal(grantIsActiveAt(grants[3], now), false);
   assert.equal(grantIsActiveAt(grant({ issuedAt: now + 1 }), now), false);
+  assert.equal(grantIsActiveAt(grant({ expiresAt: now }), now), false);
   assert.equal(grantIsExpiringSoon(grants[0], now), true);
   assert.equal(grantIsExpiringSoon(grants[1], now), false);
   assert.equal(grantIsExpiringSoon(grants[6], now), true);
@@ -180,6 +188,19 @@ test('grant formatting helpers produce localized duration and remaining text', (
   assert.equal(actorLabel('owner', enT), 'Owner');
   assert.equal(actorLabel('owner', ruT), 'Владелец');
   assert.equal(actorLabel('custom-actor', enT), 'custom-actor');
+  assert.equal(grantRemainingUses(grant({ remainingUses: 0, maxUses: 5, usesUsed: 1 })), 0);
+  assert.equal(grantRemainingUses(grant({ remainingUses: undefined, maxUses: 5, usesUsed: 2 })), 3);
+});
+
+test('errorText localizes machine codes and keeps plain-object server details', () => {
+  const enT = translator('en');
+  const ruT = translator('ru');
+  assert.match(errorText({ code: 'invalid_arguments', message: 'bad field' }, ruT), /bad field/);
+  assert.match(errorText({ code: 'invalid_arguments', message: 'bad field' }, ruT), /Недопустимые аргументы/);
+  assert.match(errorText({ code: 'AUDIT_WRITE_FAILED', message: 'disk full' }, ruT), /журнал аудита/i);
+  assert.match(errorText({ code: 'AUDIT_WRITE_FAILED', message: 'disk full' }, ruT), /disk full/);
+  assert.equal(errorText('plain failure', enT), 'Request failed: plain failure');
+  assert.equal(errorText({ code: 'unknown_code', message: 'detail' }, enT), 'Request failed: detail');
 });
 
 test('issues and host policy errors localize by code with server-message fallback', () => {

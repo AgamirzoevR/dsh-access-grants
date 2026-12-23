@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactElement, type ReactNode } from 'react'
 import type { ValidationIssue } from '../../core/index.ts'
-import { errorText, localizeIssue, type Translate } from '../model.ts'
+import { localizeIssue, type Translate } from '../model.ts'
 
 /** Alert box with a semantic role. */
 export function Alert(props: {
@@ -35,14 +35,6 @@ export function IssueList(props: {
       ))}
     </ul>
   )
-}
-
-/** Localize an ActionOutcome/RuntimeFailure-style object or thrown error. */
-export function outcomeErrorText(
-  failure: { readonly code: string; readonly message: string },
-  t: Translate,
-): string {
-  return errorText({ code: failure.code, message: failure.message }, t)
 }
 
 /** Current client clock, refreshed on an interval for countdowns and expiring states. */

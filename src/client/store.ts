@@ -8,7 +8,7 @@
  */
 
 import type { ClientContext, RemoteResult } from '../dsh-types.ts'
-import type { Policy, SessionSettings } from '../core/index.ts'
+import { isAction, type Policy, type SessionSettings } from '../core/index.ts'
 import type {
   PolicyHostErrorLike,
   PolicyView,
@@ -172,6 +172,20 @@ export function createSessionListSource(ctx: ClientContext): SessionListSource {
     }
   }
   let last: readonly SessionOption[] = EMPTY_SESSIONS
+  const listeners = new Set<() => void>()
+  let unsubscribe: (() => void) | null = null
+  let retry: ReturnType<typeof setInterval> | null = null
+
+  const notify = (): void => {
+    for (const listener of [...listeners]) {
+      try {
+        listener()
+      } catch {
+        // One broken subscriber must not break the rest.
+      }
+    }
+  }
+
   const read = (): readonly SessionOption[] => {
     const list = resolveList()
     if (list?.getSnapshot === undefined) return last
@@ -189,16 +203,51 @@ export function createSessionListSource(ctx: ClientContext): SessionListSource {
     if (!same) last = options
     return last
   }
+
+  const stopRetry = (): void => {
+    if (retry !== null) {
+      clearInterval(retry)
+      retry = null
+    }
+  }
+
+  const ensureAttached = (): void => {
+    if (unsubscribe !== null) return
+    const list = resolveList()
+    if (list?.subscribe === undefined) return
+    try {
+      const dispose = list.subscribe(() => {
+        read()
+        notify()
+      })
+      unsubscribe = typeof dispose === 'function' ? dispose : () => {}
+    } catch {
+      unsubscribe = () => {}
+    }
+    stopRetry()
+    if (read() !== EMPTY_SESSIONS) {
+      setTimeout(() => { notify() }, 0)
+    }
+  }
+
   return {
     getSnapshot: read,
     subscribe: (listener) => {
-      const list = resolveList()
-      if (list?.subscribe === undefined) return () => {}
-      try {
-        const dispose = list.subscribe(listener)
-        return typeof dispose === 'function' ? dispose : () => {}
-      } catch {
-        return () => {}
+      listeners.add(listener)
+      ensureAttached()
+      if (unsubscribe === null && retry === null) {
+        retry = setInterval(() => { ensureAttached() }, 250)
+      }
+      return () => {
+        listeners.delete(listener)
+        if (listeners.size === 0) {
+          stopRetry()
+          if (unsubscribe !== null) {
+            const dispose = unsubscribe
+            unsubscribe = null
+            try { dispose() } catch { /* ignore */ }
+          }
+        }
       }
     },
   }
@@ -208,17 +257,68 @@ interface SessionEntry {
   state: SessionState
   readonly listeners: Set<() => void>
   inflight: Promise<void> | null
+  pendingRefresh: boolean
   readonly source: SessionSource
+}
+
+function validGrantView(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  for (const field of ['id', 'tenantId', 'sessionId', 'ruleId', 'policyHash', 'scope', 'ttl', 'source', 'issuedBy', 'status']) {
+    if (typeof value[field] !== 'string' || (value[field] as string).length === 0) return false
+  }
+  if (!isRecord(value.capability)) return false
+  const capability = value.capability
+  if (typeof capability.tool !== 'string' || typeof capability.effect !== 'string') return false
+  if (!Array.isArray(capability.paths) || !capability.paths.every(path => typeof path === 'string')) return false
+  if (typeof value.issuedAt !== 'number' || !Number.isFinite(value.issuedAt)) return false
+  if (value.expiresAt !== null && (typeof value.expiresAt !== 'number' || !Number.isFinite(value.expiresAt))) return false
+  if (typeof value.maxUses !== 'number' || !Number.isInteger(value.maxUses) || value.maxUses < 0) return false
+  if (typeof value.usesUsed !== 'number' || !Number.isInteger(value.usesUsed) || value.usesUsed < 0) return false
+  if (typeof value.revoked !== 'boolean') return false
+  if (typeof value.remainingUses !== 'number' || !Number.isFinite(value.remainingUses)) return false
+  return true
+}
+
+function validSettings(value: unknown): boolean {
+  if (value === null) return true
+  if (!isRecord(value)) return false
+  if (typeof value.sessionId !== 'string' || value.sessionId.length === 0) return false
+  if (value.profileId !== undefined && typeof value.profileId !== 'string') return false
+  if (value.tightenings !== undefined) {
+    if (!Array.isArray(value.tightenings)) return false
+    for (const tightening of value.tightenings) {
+      if (!isRecord(tightening) || typeof tightening.ruleId !== 'string' || !isAction(tightening.action)) return false
+    }
+  }
+  return true
+}
+
+function validPolicyView(value: unknown): value is PolicyView {
+  if (!isRecord(value) || typeof value.ok !== 'boolean') return false
+  if (value.hash !== null && typeof value.hash !== 'string') return false
+  if (value.loadedAt !== null && (typeof value.loadedAt !== 'number' || !Number.isFinite(value.loadedAt))) return false
+  if (value.text !== null && typeof value.text !== 'string') return false
+  if (value.policy !== null && !isRecord(value.policy)) return false
+  if (value.error !== null && !isPolicyHostError(value.error)) return false
+  if (value.errorAt !== null && (typeof value.errorAt !== 'number' || !Number.isFinite(value.errorAt))) return false
+  return true
 }
 
 function validSnapshot(value: unknown): value is RuntimeSnapshotView {
   if (!isRecord(value)) return false
   if (value.plugin !== 'dsh-access-grants') return false
   if (typeof value.tenantId !== 'string') return false
-  if (!isRecord(value.policy) || typeof value.policy.ok !== 'boolean') return false
-  if (!Array.isArray(value.grants)) return false
-  if (value.settings !== null && !isRecord(value.settings)) return false
+  if (value.locale !== 'en' && value.locale !== 'ru') return false
+  if (!validPolicyView(value.policy)) return false
+  if (!Array.isArray(value.grants) || !value.grants.every(validGrantView)) return false
+  if (!validSettings(value.settings)) return false
   if (!isRecord(value.errors)) return false
+  const errors = value.errors
+  if (errors.policy !== null && !isPolicyHostError(errors.policy)) return false
+  if (errors.storage !== null && (!isRecord(errors.storage)
+    || typeof errors.storage.code !== 'string'
+    || typeof errors.storage.message !== 'string')) return false
+  if (errors.audit !== null && typeof errors.audit !== 'string') return false
   return true
 }
 
@@ -233,13 +333,23 @@ function errorFromRemoteResult<T>(result: RemoteResult<T>): T {
   throw new ClientRemoteError(code, message)
 }
 
-function normalizePolicyFailure(value: Record<string, unknown>): PolicyFailure | null {
+function normalizePolicyFailure(value: Record<string, unknown>, fallbackMessage = 'Policy request failed'): PolicyFailure | null {
   if (value.ok !== false) return null
   if (isPolicyHostError(value.error)) return { ok: false, error: value.error }
   if (typeof value.code === 'string') {
     return { ok: false, error: { code: value.code, message: typeof value.message === 'string' ? value.message : value.code } }
   }
-  return { ok: false, error: { code: 'request_failed', message: 'Policy request failed' } }
+  return { ok: false, error: { code: 'request_failed', message: fallbackMessage } }
+}
+
+function normalizeActionFailure<T>(payload: Record<string, unknown>, fallbackMessage: string): ActionOutcome<T> | null {
+  if (payload.ok !== false) return null
+  return {
+    ok: false,
+    code: typeof payload.code === 'string' ? payload.code : 'request_failed',
+    message: typeof payload.message === 'string' ? payload.message : fallbackMessage,
+    ...(Array.isArray(payload.issues) ? { issues: payload.issues } : {}),
+  }
 }
 
 /** Client-side Remote facade and session snapshot cache. */
@@ -292,8 +402,8 @@ export class AccessGrantsClient {
 
   async fetchPolicy(): Promise<PolicyView> {
     const payload = await this.call<unknown>(remote => remote.getPolicy())
-    if (!isRecord(payload) || typeof payload.ok !== 'boolean') throw invalidResponse()
-    return payload as unknown as PolicyView
+    if (!validPolicyView(payload)) throw invalidResponse()
+    return payload
   }
 
   async validatePolicy(text: string): Promise<PolicyValidationResult> {
@@ -329,10 +439,8 @@ export class AccessGrantsClient {
   }
 
   private normalizePolicySaveFailure(payload: Record<string, unknown>): PolicyFailure {
-    if (isPolicyHostError(payload.error)) return { ok: false, error: payload.error }
-    if (typeof payload.code === 'string') {
-      return { ok: false, error: { code: payload.code, message: typeof payload.message === 'string' ? payload.message : payload.code } }
-    }
+    const failure = normalizePolicyFailure(payload)
+    if (failure !== null) return failure
     throw invalidResponse()
   }
 
@@ -369,13 +477,9 @@ export class AccessGrantsClient {
         if (sessionId !== undefined) void this.refreshSession(sessionId)
         return { ok: true, value: payload.grant ?? payload.grants ?? payload.settings }
       }
-      if (isRecord(payload) && payload.ok === false) {
-        return {
-          ok: false,
-          code: typeof payload.code === 'string' ? payload.code : 'request_failed',
-          message: typeof payload.message === 'string' ? payload.message : 'Request failed',
-          ...(Array.isArray(payload.issues) ? { issues: payload.issues } : {}),
-        }
+      if (isRecord(payload)) {
+        const failure = normalizeActionFailure(payload, 'Request failed')
+        if (failure !== null) return failure
       }
       return { ok: false, code: 'invalid_response', message: 'Unexpected accessGrants response' }
     } catch (error) {
@@ -390,12 +494,9 @@ export class AccessGrantsClient {
       if (isRecord(payload) && payload.ok === true && Array.isArray(payload.entries)) {
         return { ok: true, value: payload.entries }
       }
-      if (isRecord(payload) && payload.ok === false) {
-        return {
-          ok: false,
-          code: typeof payload.code === 'string' ? payload.code : 'audit_read_failed',
-          message: typeof payload.message === 'string' ? payload.message : 'Audit read failed',
-        }
+      if (isRecord(payload)) {
+        const failure = normalizeActionFailure<readonly unknown[]>(payload, 'Audit read failed')
+        if (failure !== null) return failure
       }
       return { ok: false, code: 'invalid_response', message: 'Unexpected audit response' }
     } catch (error) {
@@ -422,7 +523,10 @@ export class AccessGrantsClient {
   /** Fetch a fresh session snapshot, keeping the last successful snapshot on errors. */
   async refreshSession(sessionId: string): Promise<void> {
     const entry = this.entry(sessionId)
-    if (entry.inflight !== null) return entry.inflight
+    if (entry.inflight !== null) {
+      entry.pendingRefresh = true
+      return entry.inflight
+    }
     entry.state = { ...entry.state, loading: true }
     this.notify(entry)
     const task = (async () => {
@@ -438,6 +542,10 @@ export class AccessGrantsClient {
       } finally {
         entry.inflight = null
         this.notify(entry)
+        if (entry.pendingRefresh) {
+          entry.pendingRefresh = false
+          void this.refreshSession(sessionId)
+        }
       }
     })()
     entry.inflight = task
@@ -469,6 +577,7 @@ export class AccessGrantsClient {
       state: { snapshot: null, loading: false, error: null },
       listeners,
       inflight: null,
+      pendingRefresh: false,
       source,
     }
     this.sessions.set(sessionId, entry)
