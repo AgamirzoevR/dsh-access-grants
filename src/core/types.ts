@@ -37,6 +37,7 @@ export type DecisionReasonCode =
   | 'error_lineage_invalid'
   | 'error_grants_invalid'
   | 'error_session_settings_invalid'
+  | 'error_internal'
 
 export interface LocalizedText {
   readonly en: string
@@ -145,8 +146,11 @@ export type SettingsValidationCode =
   | 'settings.unknown_field'
   | 'settings.missing_field'
   | 'settings.invalid_type'
+  | 'settings.too_many_items'
   | 'settings.session_invalid'
+  | 'settings.session_mismatch'
   | 'settings.profile_unknown'
+  | 'settings.rule_id_invalid'
   | 'settings.rule_unknown'
   | 'settings.rule_duplicate'
   | 'settings.tightening_loosen'

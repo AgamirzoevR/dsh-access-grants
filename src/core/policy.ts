@@ -77,11 +77,11 @@ export function isAction(value: unknown): value is Action {
   return typeof value === 'string' && ACTIONS.has(value)
 }
 
-export function isValidTenantId(value: unknown): value is string {
+export function isValidTenantId(value: unknown): boolean {
   return typeof value === 'string' && TENANT_ID_PATTERN.test(value)
 }
 
-export function isValidRuleId(value: unknown): value is string {
+export function isValidRuleId(value: unknown): boolean {
   return typeof value === 'string' && RULE_ID_PATTERN.test(value)
 }
 

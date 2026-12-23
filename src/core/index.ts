@@ -43,6 +43,10 @@ export {
 
 export { matchesRuleCapability } from './rules.ts'
 
+export { validateSessionSettings } from './settings.ts'
+
+export { evaluate } from './evaluate.ts'
+
 export {
   GRANT_LIMITS,
   checkGrantAgainstRule,
