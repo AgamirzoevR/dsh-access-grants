@@ -44,6 +44,11 @@ import type {
   UserQuestionsService,
 } from '../dsh-types.ts'
 import { askBlockingQuestion } from '../compat/dsh.ts'
+import {
+  ACCESS_GRANTS_APPROVAL_ID,
+  ACCESS_GRANTS_APPROVAL_KIND,
+  type ApprovalQuestionMetadata,
+} from '../shared/approval.ts'
 import type { ResolvedHostConfig, HostLocale } from './config.ts'
 import type { AuditLog } from './audit-log.ts'
 import type { PolicyEvent, PolicyHostError, PolicyLoadResult, PolicyManager, PolicySaveResult } from './policy-manager.ts'
@@ -322,13 +327,27 @@ function buildApprovalQuestion(
   const detailRu = `Правило: ${rule?.id ?? 'default'}. Инструмент: ${tool} (${capability.effect})${paths === '' ? '' : `. Пути: ${paths}`}`
   const questionText = locale === 'ru' ? `Разрешить выполнение ${tool}?` : `Allow ${tool} to run?`
   const detail = locale === 'ru' ? detailRu : detailEn
+  const metadata: ApprovalQuestionMetadata = {
+    version: 1,
+    kind: ACCESS_GRANTS_APPROVAL_KIND,
+    tool,
+    effect: capability.effect,
+    paths: [...capability.paths],
+    ruleId: rule?.id ?? null,
+    options: options.map(option => ({
+      kind: option.kind,
+      label: option.label,
+      ...(option.ttl === undefined ? {} : { ttl: option.ttl }),
+    })),
+  }
   return {
     question: {
-      id: 'access-grants:approval',
+      id: ACCESS_GRANTS_APPROVAL_ID,
       header: locale === 'ru' ? 'Права доступа' : 'Access grants',
       question: questionText,
       detail,
       options: options.map(option => ({ label: option.label })),
+      accessGrantsApproval: metadata,
     },
     options,
   }
@@ -914,7 +933,7 @@ export class Runtime {
       let code = 'APPROVAL_FAILED'
       if (graceExpired) code = 'APPROVAL_ABORTED'
       else if (rawCode === 'NO_PROVIDER') code = 'APPROVAL_UNAVAILABLE'
-      else if (rawCode === 'ASK_ABORTED') code = 'APPROVAL_ABORTED'
+      else if (rawCode === 'ASK_ABORTED' || rawCode === 'ASK_CANCELLED') code = 'APPROVAL_ABORTED'
       else if (rawCode === 'DELEGATED_CALLER') code = 'DELEGATED_CALLER'
       else if (rawCode === 'CALLER_NOT_LIVE') code = 'APPROVAL_UNAVAILABLE'
       else if (controller.signal.aborted) code = 'APPROVAL_ABORTED'

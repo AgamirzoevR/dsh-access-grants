@@ -1,0 +1,639 @@
+/** Settings → Access grants: policy editor, profiles, session grants and audit. */
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactElement,
+} from 'react'
+import type { Action, Policy, ValidationIssue } from '../../core/index.ts'
+import {
+  normalizeSessionOptions,
+  type AccessGrantsClient,
+  type SessionListSource,
+  type SessionOption,
+  type SessionSource,
+  type SessionState,
+} from '../store.ts'
+import {
+  actionLabel,
+  auditDetailText,
+  auditField,
+  auditTypeLabel,
+  effectLabel,
+  errorText,
+  formatDateTime,
+  formatRemaining,
+  formatTtl,
+  localizePolicyError,
+  profileDisplayTitle,
+  scopeLabel,
+  sourceLabel,
+  statusLabel,
+  type GrantView,
+  type PolicyHostErrorLike,
+  type PolicyView,
+  type Translate,
+} from '../model.ts'
+import { Alert, IssueList } from './common.tsx'
+
+const NOOP_SUBSCRIBE = (): (() => void) => () => {}
+const EMPTY_SESSION_STATE: SessionState = { snapshot: null, loading: false, error: null }
+const EMPTY_SESSION_SOURCE: SessionSource = {
+  getSnapshot: () => EMPTY_SESSION_STATE,
+  subscribe: () => () => {},
+}
+
+type BusyKind = 'validate' | 'save' | 'reload' | null
+
+interface Notice {
+  readonly kind: 'ok' | 'warn' | 'error'
+  readonly text: string
+}
+
+interface SessionListStateLike {
+  readonly byId?: unknown
+  readonly mainId?: unknown
+  readonly selectedId?: unknown
+}
+
+type UseSessionsLike = (selector: (state: SessionListStateLike) => unknown) => unknown
+
+export interface SettingsPageProps {
+  readonly t: Translate
+  readonly client: AccessGrantsClient
+  readonly sessionList: SessionListSource
+  readonly getLocale: () => 'en' | 'ru'
+  /** Standard root-slot Session list hook supplied by ui-session in DSH. */
+  readonly useSessions?: UseSessionsLike
+}
+
+function PolicyEditor(props: {
+  readonly t: Translate
+  readonly client: AccessGrantsClient
+  readonly locale: 'en' | 'ru'
+  readonly tenantId: string
+  readonly policyView: PolicyView | null
+  readonly setPolicyView: (value: PolicyView | null) => void
+  readonly text: string
+  readonly setText: (value: string) => void
+  readonly baseline: string
+  readonly setBaseline: (value: string) => void
+  readonly loadError: string | null
+}): ReactElement {
+  const {
+    t, client, locale, tenantId, policyView, setPolicyView, text, setText, baseline, setBaseline, loadError,
+  } = props
+  const [busy, setBusy] = useState<BusyKind>(null)
+  const [notice, setNotice] = useState<Notice | null>(null)
+  const [hostError, setHostError] = useState<PolicyHostErrorLike | null>(null)
+  const [issues, setIssues] = useState<readonly ValidationIssue[]>([])
+  const dirty = text !== baseline
+
+  useEffect(() => {
+    if (!dirty) return
+    const handler = (event: BeforeUnloadEvent): void => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handler)
+    return () => { window.removeEventListener('beforeunload', handler) }
+  }, [dirty])
+
+  const refreshPolicyView = useCallback(async (): Promise<void> => {
+    try {
+      const fresh = await client.fetchPolicy()
+      setPolicyView(fresh)
+    } catch {
+      // Keep the last known policy view; the save/reload result remains authoritative.
+    }
+  }, [client, setPolicyView])
+
+  const validate = async (): Promise<void> => {
+    if (busy !== null) return
+    setBusy('validate')
+    setNotice(null)
+    setHostError(null)
+    setIssues([])
+    try {
+      const result = await client.validatePolicy(text)
+      if (result.ok) {
+        setNotice({ kind: 'ok', text: t('settings.policy.valid', { hash: result.hash }) })
+      } else {
+        setHostError(result.error)
+        setIssues(result.error.issues ?? [])
+      }
+    } catch (error: unknown) {
+      setNotice({ kind: 'error', text: errorText(error, t) })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const save = async (): Promise<void> => {
+    if (busy !== null) return
+    setBusy('save')
+    setNotice(null)
+    setHostError(null)
+    setIssues([])
+    try {
+      const result = await client.savePolicy(text)
+      if (result.ok) {
+        setText(result.text)
+        setBaseline(result.text)
+        setNotice({ kind: 'ok', text: t('settings.policy.saved', { hash: result.hash }) })
+        await refreshPolicyView()
+        client.notifyPolicyChanged()
+      } else {
+        setHostError(result.error)
+        setIssues(result.error.issues ?? [])
+        setNotice({ kind: 'warn', text: t('settings.policy.oldActive') })
+      }
+    } catch (error: unknown) {
+      setNotice({ kind: 'error', text: errorText(error, t) })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const reload = async (): Promise<void> => {
+    if (busy !== null) return
+    if (dirty && !window.confirm(t('settings.policy.confirmReload'))) return
+    setBusy('reload')
+    setNotice(null)
+    setHostError(null)
+    setIssues([])
+    try {
+      const result = await client.reloadPolicy()
+      if (result.ok) {
+        setText(result.text)
+        setBaseline(result.text)
+        setNotice({ kind: 'ok', text: t('settings.policy.reloaded', { hash: result.hash }) })
+        await refreshPolicyView()
+        client.notifyPolicyChanged()
+      } else {
+        setHostError(result.error)
+        setIssues(result.error.issues ?? [])
+        setNotice({ kind: 'warn', text: t('settings.policy.reloadFailed') })
+        await refreshPolicyView()
+      }
+    } catch (error: unknown) {
+      setNotice({ kind: 'error', text: errorText(error, t) })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const currentError = hostError ?? policyView?.error ?? null
+  const showNoPolicy = policyView !== null && policyView.policy === null && policyView.error === null
+  return (
+    <section className="ag-card" data-access-grants="policy-editor">
+      <div className="ag-row ag-row--between">
+        <h3>{t('settings.policy.title')}</h3>
+        <div className="ag-row">
+          <button
+            type="button"
+            className="ag-btn ag-btn--sm"
+            disabled={busy !== null}
+            data-access-grants="policy-validate"
+            onClick={() => { void validate() }}
+          >
+            {busy === 'validate' ? t('settings.policy.validating') : t('settings.policy.validate')}
+          </button>
+          <button
+            type="button"
+            className="ag-btn ag-btn--primary ag-btn--sm"
+            disabled={busy !== null}
+            data-access-grants="policy-save"
+            onClick={() => { void save() }}
+          >
+            {busy === 'save' ? t('settings.policy.saving') : t('settings.policy.save')}
+          </button>
+          <button
+            type="button"
+            className="ag-btn ag-btn--sm"
+            disabled={busy !== null}
+            data-access-grants="policy-reload"
+            onClick={() => { void reload() }}
+          >
+            {busy === 'reload' ? t('settings.policy.reloading') : t('settings.policy.reload')}
+          </button>
+        </div>
+      </div>
+      <div className="ag-subtle">{t('settings.policy.hint')}</div>
+      <div className="ag-row ag-subtle">
+        <span>{t('settings.tenant', { tenantId: tenantId || '—' })}</span>
+        {policyView?.hash == null ? null : <span className="ag-code">{t('settings.policy.hash', { hash: policyView.hash })}</span>}
+        {policyView?.loadedAt == null ? null : (
+          <span>{t('settings.policy.loadedAt', { time: formatDateTime(policyView.loadedAt, locale) })}</span>
+        )}
+      </div>
+      {dirty ? (
+        <Alert kind="warn">
+          {t('settings.policy.unsaved')}
+        </Alert>
+      ) : null}
+      {showNoPolicy ? <Alert kind="warn">{t('settings.policy.noPolicy')}</Alert> : null}
+      {loadError === null ? null : <Alert kind="error">{loadError}</Alert>}
+      {currentError === null ? null : (
+        <Alert kind="error">
+          <div>{localizePolicyError(currentError, t)}</div>
+          <IssueList issues={issues.length > 0 ? issues : (currentError.issues ?? [])} t={t} />
+        </Alert>
+      )}
+      {notice === null ? null : <Alert kind={notice.kind}>{notice.text}</Alert>}
+      <textarea
+        className="ag-textarea"
+        aria-label={t('settings.policy.editorAria')}
+        data-access-grants="policy-text"
+        spellCheck={false}
+        value={text}
+        disabled={busy === 'save' || busy === 'reload'}
+        onChange={(event) => { setText(event.target.value) }}
+      />
+    </section>
+  )
+}
+
+function ProfilesCard(props: {
+  readonly t: Translate
+  readonly locale: 'en' | 'ru'
+  readonly policy: Policy | null
+}): ReactElement {
+  const { t, locale, policy } = props
+  const profiles = policy?.sessionProfiles ?? []
+  return (
+    <section className="ag-card" data-access-grants="session-profiles">
+      <h3>{t('settings.profiles.title')}</h3>
+      {profiles.length === 0
+        ? <div className="ag-subtle">{t('settings.profiles.none')}</div>
+        : (
+          <div className="ag-table-wrap">
+            <table className="ag-table">
+              <thead>
+                <tr>
+                  <th>{t('settings.profiles.profile')}</th>
+                  <th>{t('settings.profiles.defaultAction')}</th>
+                  <th>{t('settings.profiles.rules')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {profiles.map(profile => (
+                  <tr key={profile.id}>
+                    <td>
+                      <div>{profileDisplayTitle(profile, locale)}</div>
+                      <div className="ag-code ag-subtle">{profile.id}</div>
+                    </td>
+                    <td>{profile.defaultAction === undefined ? '—' : actionLabel(profile.defaultAction, t)}</td>
+                    <td>
+                      {profile.rules.length === 0
+                        ? '—'
+                        : profile.rules.map(rule => (
+                          <div key={rule.ruleId} className="ag-code">
+                            {rule.ruleId}: {actionLabel(rule.action, t)}
+                          </div>
+                        ))}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+    </section>
+  )
+}
+
+function GrantsCard(props: {
+  readonly t: Translate
+  readonly client: AccessGrantsClient
+  readonly locale: 'en' | 'ru'
+  readonly sessions: readonly SessionOption[]
+}): ReactElement {
+  const { t, client, locale, sessions } = props
+  const [selectedId, setSelectedId] = useState('')
+  const [busyGrantId, setBusyGrantId] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (sessions.length === 0) {
+      setSelectedId('')
+      return
+    }
+    if (!sessions.some(session => session.id === selectedId)) {
+      setSelectedId(sessions[0]?.id ?? '')
+    }
+  }, [sessions, selectedId])
+
+  useEffect(() => {
+    if (selectedId !== '') void client.refreshSession(selectedId)
+  }, [client, selectedId])
+
+  const source = selectedId === '' ? EMPTY_SESSION_SOURCE : client.sessionSource(selectedId)
+  const state = useSyncExternalStore(
+    source === EMPTY_SESSION_SOURCE ? NOOP_SUBSCRIBE : source.subscribe,
+    source.getSnapshot,
+    source.getSnapshot,
+  )
+  const snapshot = state.snapshot
+  const grants: readonly GrantView[] = snapshot?.grants ?? []
+  const now = Date.now()
+
+  const revoke = async (grant: GrantView): Promise<void> => {
+    if (selectedId === '') return
+    setBusyGrantId(grant.id)
+    setActionError(null)
+    try {
+      const result = await client.revokeGrant(selectedId, grant.id)
+      if (!result.ok) setActionError(errorText({ code: result.code, message: result.message }, t))
+    } finally {
+      setBusyGrantId(null)
+    }
+  }
+
+  return (
+    <section className="ag-card" data-access-grants="settings-grants">
+      <div className="ag-row ag-row--between">
+        <h3>{t('settings.grants.title')}</h3>
+        <div className="ag-row">
+          <label className="ag-row">
+            <span className="ag-subtle">{t('settings.grants.session')}</span>
+            <select
+              className="ag-select"
+              data-access-grants="settings-session-select"
+              value={selectedId}
+              disabled={sessions.length === 0}
+              onChange={(event) => { setSelectedId(event.target.value) }}
+            >
+              {sessions.length === 0 ? <option value="">{t('settings.grants.noSessions')}</option> : null}
+              {sessions.map(session => (
+                <option key={session.id} value={session.id}>
+                  {session.title === session.id ? session.id : `${session.title} (${session.id})`}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            className="ag-btn ag-btn--sm"
+            disabled={selectedId === '' || state.loading}
+            onClick={() => { if (selectedId !== '') void client.refreshSession(selectedId) }}
+          >
+            {state.loading ? t('panel.reloading') : t('common.refresh')}
+          </button>
+        </div>
+      </div>
+      {sessions.length === 0 ? <div className="ag-subtle">{t('settings.grants.noSessions')}</div> : null}
+      {actionError === null ? null : <Alert kind="error">{actionError}</Alert>}
+      {state.error !== null ? <Alert kind="error">{errorText(state.error, t)}</Alert> : null}
+      {selectedId !== '' ? (
+        <div className="ag-subtle">
+          {t('settings.grants.showing', { count: grants.length, sessionId: selectedId })}
+        </div>
+      ) : null}
+      {selectedId !== '' && state.loading && snapshot === null
+        ? <div className="ag-subtle">{t('common.loading')}</div>
+        : null}
+      {selectedId !== '' && snapshot !== null && grants.length === 0
+        ? <div className="ag-subtle">{t('settings.grants.none')}</div>
+        : null}
+      {grants.length > 0 ? (
+        <div className="ag-table-wrap">
+          <table className="ag-table">
+            <thead>
+              <tr>
+                <th>{t('grant.rule')}</th>
+                <th>{t('grant.capability')}</th>
+                <th>{t('grant.scope')}</th>
+                <th>{t('grant.ttl')}</th>
+                <th>{t('grant.remaining')}</th>
+                <th>{t('grant.source')}</th>
+                <th>{t('grant.status')}</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {grants.map(grant => {
+                const active = grant.status === 'active' && !grant.revoked
+                const statusClass = active ? 'ok' : grant.status === 'revoked' || grant.revoked ? 'danger' : 'warn'
+                return (
+                  <tr key={grant.id} data-grant-id={grant.id}>
+                    <td className="ag-code">{grant.ruleId}</td>
+                    <td>
+                      <div>{grant.capability.tool} ({effectLabel(grant.capability.effect, t)})</div>
+                      <div className="ag-paths">
+                        {grant.capability.paths.length === 0 ? t('grant.noPaths') : grant.capability.paths.join(', ')}
+                      </div>
+                    </td>
+                    <td>{scopeLabel(grant.scope, t)}</td>
+                    <td>
+                      <div>{formatTtl(grant.ttl, t)}</div>
+                      <div className="ag-subtle">
+                        {grant.expiresAt === null
+                          ? formatTtl('session', t)
+                          : `${formatDateTime(grant.expiresAt, locale)} · ${formatRemaining(grant.expiresAt, now, t)}`}
+                      </div>
+                    </td>
+                    <td>{t('grant.remainingUses', { remaining: Math.max(0, grant.maxUses - grant.usesUsed), max: grant.maxUses })}</td>
+                    <td>
+                      <div>{sourceLabel(grant.source, t)}</div>
+                      <div className="ag-subtle">{t('grant.issuedBy', { actor: grant.issuedBy, time: formatDateTime(grant.issuedAt, locale) })}</div>
+                    </td>
+                    <td><span className={`ag-badge ag-badge--${statusClass}`}>{statusLabel(grant.status, t)}</span></td>
+                    <td>
+                      <button
+                        type="button"
+                        className="ag-btn ag-btn--danger ag-btn--sm"
+                        disabled={!active || busyGrantId === grant.id}
+                        aria-label={t('grant.revokeAria', { id: grant.id })}
+                        data-access-grants="settings-revoke-grant"
+                        onClick={() => { void revoke(grant) }}
+                      >
+                        {busyGrantId === grant.id ? t('panel.revoking') : t('panel.revoke')}
+                      </button>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+    </section>
+  )
+}
+
+function AuditCard(props: {
+  readonly t: Translate
+  readonly client: AccessGrantsClient
+  readonly locale: 'en' | 'ru'
+}): ReactElement {
+  const { t, client, locale } = props
+  const [entries, setEntries] = useState<readonly unknown[] | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const load = useCallback(async (): Promise<void> => {
+    setLoading(true)
+    setError(null)
+    try {
+      const result = await client.loadAudit(200)
+      if (result.ok) setEntries(result.value)
+      else setError(t('settings.audit.error', { message: result.message }))
+    } finally {
+      setLoading(false)
+    }
+  }, [client, t])
+
+  useEffect(() => {
+    void load()
+    // Initial load only; refreshes are explicit or after actions.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client])
+
+  const rows = useMemo(() => entries ?? [], [entries])
+  return (
+    <section className="ag-card" data-access-grants="settings-audit">
+      <div className="ag-row ag-row--between">
+        <h3>{t('settings.audit.title')}</h3>
+        <button
+          type="button"
+          className="ag-btn ag-btn--sm"
+          disabled={loading}
+          data-access-grants="audit-load"
+          onClick={() => { void load() }}
+        >
+          {loading ? t('settings.audit.loading') : t('settings.audit.load')}
+        </button>
+      </div>
+      {error === null ? null : <Alert kind="error">{error}</Alert>}
+      {entries !== null && rows.length === 0 ? <div className="ag-subtle">{t('settings.audit.empty')}</div> : null}
+      {rows.length > 0 ? (
+        <div className="ag-table-wrap">
+          <table className="ag-table">
+            <thead>
+              <tr>
+                <th>{t('settings.audit.time')}</th>
+                <th>{t('settings.audit.type')}</th>
+                <th>{t('settings.audit.code')}</th>
+                <th>{t('settings.audit.action')}</th>
+                <th>{t('settings.audit.tool')}</th>
+                <th>{t('settings.audit.rule')}</th>
+                <th>{t('settings.audit.session')}</th>
+                <th>{t('settings.audit.grant')}</th>
+                <th>{t('settings.audit.details')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((entry, index) => {
+                const atText = auditField(entry, 'at')
+                const at = Number(atText)
+                const type = auditField(entry, 'type')
+                const action = auditField(entry, 'action')
+                const details = auditDetailText(entry)
+                return (
+                  <tr key={`${atText}:${type}:${String(index)}`}>
+                    <td className="ag-code">{Number.isFinite(at) && at > 0 ? formatDateTime(at, locale) : atText || '—'}</td>
+                    <td>{auditTypeLabel(type, t)}</td>
+                    <td className="ag-code">{auditField(entry, 'code') || auditField(entry, 'reasonCode') || '—'}</td>
+                    <td>{action === '' ? '—' : actionLabel(action as Action, t)}</td>
+                    <td className="ag-code">{auditField(entry, 'tool') || '—'}</td>
+                    <td className="ag-code">{auditField(entry, 'ruleId') || '—'}</td>
+                    <td className="ag-code">{auditField(entry, 'sessionId') || '—'}</td>
+                    <td className="ag-code">{auditField(entry, 'grantId') || '—'}</td>
+                    <td>
+                      <span className="ag-code" title={details}>
+                        {details.length > 160 ? `${details.slice(0, 160)}…` : details || '—'}
+                      </span>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+    </section>
+  )
+}
+
+function SettingsPageView(props: SettingsPageProps & { readonly sessions: readonly SessionOption[] }): ReactElement {
+  const { t, client, getLocale, sessions } = props
+  const locale = getLocale()
+  const [tenantId, setTenantId] = useState('')
+  const [policyView, setPolicyView] = useState<PolicyView | null>(null)
+  const [text, setText] = useState('')
+  const [baseline, setBaseline] = useState('')
+  const [loadError, setLoadError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    const load = async (): Promise<void> => {
+      try {
+        const snapshot = await client.fetchSnapshot()
+        if (cancelled) return
+        setTenantId(snapshot.tenantId)
+        setPolicyView(snapshot.policy)
+        const source = snapshot.policy.text ?? ''
+        setText(source)
+        setBaseline(source)
+        setLoadError(null)
+        if (!snapshot.policy.ok && snapshot.policy.error !== null) {
+          setLoadError(null)
+        }
+      } catch (error: unknown) {
+        if (!cancelled) setLoadError(errorText(error, t))
+      }
+    }
+    void load()
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client])
+
+  return (
+    <section className="ag-settings" data-access-grants="settings-page">
+      <div className="ag-stack">
+        <h2>{t('settings.title')}</h2>
+        <div className="ag-subtle">{t('settings.subtitle')}</div>
+      </div>
+      <PolicyEditor
+        t={t}
+        client={client}
+        locale={locale}
+        tenantId={tenantId}
+        policyView={policyView}
+        setPolicyView={setPolicyView}
+        text={text}
+        setText={setText}
+        baseline={baseline}
+        setBaseline={setBaseline}
+        loadError={loadError}
+      />
+      <ProfilesCard t={t} locale={locale} policy={policyView?.policy ?? null} />
+      <GrantsCard t={t} client={client} locale={locale} sessions={sessions} />
+      <AuditCard t={t} client={client} locale={locale} />
+    </section>
+  )
+}
+
+function SettingsPageWithHook(props: SettingsPageProps & { readonly useSessions: UseSessionsLike }): ReactElement {
+  const { useSessions } = props
+  const byId = useSessions(state => state !== null && typeof state === 'object' ? state.byId : undefined)
+  const sessions = useMemo(() => normalizeSessionOptions(byId), [byId])
+  return <SettingsPageView {...props} sessions={sessions} />
+}
+
+function SettingsPageWithSource(props: SettingsPageProps): ReactElement {
+  const { sessionList } = props
+  const sessions = useSyncExternalStore(sessionList.subscribe, sessionList.getSnapshot, sessionList.getSnapshot)
+  return <SettingsPageView {...props} sessions={sessions} />
+}
+
+export function SettingsPage(props: SettingsPageProps): ReactElement {
+  if (typeof props.useSessions === 'function') {
+    return <SettingsPageWithHook {...props} useSessions={props.useSessions} />
+  }
+  return <SettingsPageWithSource {...props} />
+}

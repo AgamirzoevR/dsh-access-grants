@@ -80,6 +80,7 @@ export async function buildProject(root = projectRoot) {
     platform: 'browser',
     format: 'cjs',
     target: 'es2022',
+    jsx: 'automatic',
     packages: 'external',
     sourcemap: false,
     write: false,
