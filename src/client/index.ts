@@ -89,11 +89,20 @@ const remoteContribution = {
       namespace: 'accessGrants',
       method: 'snapshot',
       invocation: { kind: 'direct' },
-      parameters: [],
+      parameters: [{
+        name: 'request',
+        wire: 'request',
+        source: 'json',
+        codec: {
+          ...strictCodec,
+          typeSymbol: 'dsh-access-grants#SnapshotRequest',
+          description: 'Optional session id selector for the snapshot.',
+        },
+      }],
       result: {
         ...strictCodec,
         typeSymbol: 'dsh-access-grants#AccessGrantsSnapshot',
-        description: 'Stage 0 plugin snapshot and recorded observations.',
+        description: 'Policy, grants, settings and errors snapshot.',
       },
     },
   ],

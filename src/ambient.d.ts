@@ -3,6 +3,32 @@
  * See docs/SPIKE.md for the source contracts from DSH 0.3.0-rc.4.
  */
 
+declare module '@deepseek-ai/schemastery' {
+  export interface Schema<T = unknown> {
+    default(value: T): Schema<T>
+    required(): Schema<T>
+    min(value: number): Schema<T>
+    max(value: number): Schema<T>
+    pattern(value: RegExp): Schema<T>
+    description(text: string | Record<string, string>): Schema<T>
+    comment(text: string): Schema<T>
+    hidden(value?: boolean): Schema<T>
+  }
+
+  export interface SchemaFactory {
+    string(): Schema<string>
+    number(): Schema<number>
+    natural(): Schema<number>
+    boolean(): Schema<boolean>
+    array<T>(inner: Schema<T>): Schema<T[]>
+    union<T extends readonly unknown[]>(list: T): Schema<any>
+    object(dict: Record<string, Schema<any>>): Schema<any>
+  }
+
+  const defaultSchema: SchemaFactory
+  export default defaultSchema
+}
+
 declare module '@deepseek-ai/dsh-typert-protocol' {
   import type { HostContext } from './dsh-types.ts'
 

@@ -705,7 +705,12 @@ test('snapshot exposes policy, session grants with status, settings and errors; 
     assert.ok(audit.entries.length > 0);
     assert.equal(env.runtime.listAudit(0).ok, false);
     // Policy save validation via runtime returns manager result and audits.
-    const saved = env.runtime.savePolicy(JSON.stringify(policyObject({ defaultAction: 'deny' })));
+    const validText = JSON.stringify(policyObject({ defaultAction: 'deny' }));
+    assert.equal(env.runtime.validatePolicy(validText).ok, true);
+    const invalidValidation = env.runtime.validatePolicy('{broken');
+    assert.equal(invalidValidation.ok, false);
+    assert.equal(invalidValidation.error.code, 'policy.invalid_json');
+    const saved = env.runtime.savePolicy(validText);
     assert.equal(saved.ok, true);
     assert.equal(env.runtime.reloadPolicy().ok, true);
   } finally {

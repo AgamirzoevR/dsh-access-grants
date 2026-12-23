@@ -43,6 +43,7 @@ import type {
   ToolExecution,
   UserQuestionsService,
 } from '../dsh-types.ts'
+import { askBlockingQuestion } from '../compat/dsh.ts'
 import type { ResolvedHostConfig, HostLocale } from './config.ts'
 import type { AuditLog } from './audit-log.ts'
 import type { PolicyEvent, PolicyHostError, PolicyLoadResult, PolicyManager, PolicySaveResult } from './policy-manager.ts'
@@ -549,6 +550,10 @@ export class Runtime {
     }
   }
 
+  validatePolicy(rawText: unknown): { readonly ok: true; readonly policy: Policy; readonly hash: string } | { readonly ok: false; readonly error: PolicyHostError } {
+    return this.policy.validate(rawText)
+  }
+
   savePolicy(rawText: unknown): PolicySaveResult {
     return this.policy.save(rawText)
   }
@@ -844,7 +849,7 @@ export class Runtime {
         questions: [question],
         signal: controller.signal,
       }
-      answer = await service.ask(request)
+      answer = await askBlockingQuestion(service, request)
     } catch (error: unknown) {
       const rawCode = typeof error === 'object' && error !== null && 'code' in error
         ? String((error as { code: unknown }).code)

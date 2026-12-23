@@ -1,16 +1,15 @@
 /**
- * dsh-access-grants host entry (Stage 0 spike).
+ * dsh-access-grants host entry (Stage 2).
  *
- * Function-plugin exports: `name`, `inject`, `apply`; no default export.
- * Stage 0 proves the DSH seams (pre-execute, guard, userQuestions, owner-only
- * Remote, SessionHeader identity/lineage); policy and grant storage arrive in
- * later stages.
+ * Function-plugin exports: `name`, `inject`, `Config`, `apply`; no default
+ * export. Wires the pure core to the DSH tool pipeline, tenant policy file,
+ * tenant state store, append-only audit log and owner-only Remote service.
  */
 
-import { principalOf, Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import path from 'node:path'
 import type {
-  AskUserQuestionAnswer,
   HostContext,
+  LoggerLike,
   PreToolDecision,
   SessionHeader,
   SessionLike,
@@ -19,7 +18,16 @@ import type {
   ToolsService,
   UserQuestionsService,
 } from './dsh-types.ts'
-import { identifyAgent, type AgentIdentity } from './identity.ts'
+import { guardDenialString, hasLiveOwnerClient } from './compat/dsh.ts'
+import { resolveHostConfig } from './host/config.ts'
+import { AuditLog } from './host/audit-log.ts'
+import { PolicyManager } from './host/policy-manager.ts'
+import { TenantStore } from './host/tenant-store.ts'
+import { Runtime, auditPolicyEvent } from './host/runtime.ts'
+import { AccessGrantsService } from './host/remote.ts'
+
+export { Config } from './host/schema.ts'
+export type { Config as PluginConfig } from './host/schema.ts'
 
 /** Cordis plugin name. */
 export const name = 'access-grants'
@@ -27,157 +35,131 @@ export const name = 'access-grants'
 /** Required host service: tool pipeline hooks. */
 export const inject = ['tools']
 
-const PLUGIN_ID = 'dsh-access-grants'
-
-const STAGE0_DENY = 'stage0_deny'
-const STAGE0_DELEGATE = 'stage0_delegate'
-const STAGE0_ALLOW = 'stage0_allow'
-const STAGE0_ASK = 'stage0_ask'
-const STAGE0_USER_QUESTION = 'stage0_user_question'
-const STAGE0_GUARD_AFTER_APPROVAL = 'stage0_guard_after_approval'
-
-const STAGE0_TOOLS = new Set<string>([
-  STAGE0_DENY,
-  STAGE0_DELEGATE,
-  STAGE0_ALLOW,
-  STAGE0_ASK,
-  STAGE0_USER_QUESTION,
-  STAGE0_GUARD_AFTER_APPROVAL,
-])
-
-const GUARD_DENIED_TOOLS = new Set<string>([STAGE0_GUARD_AFTER_APPROVAL])
-
-/** One structured observation recorded by the spike plugin. */
-export interface SpikeRecord {
-  readonly kind: 'pre-execute' | 'guard'
-  readonly tool: string
-  readonly callId?: string
-  readonly identity?: AgentIdentity
-  readonly decision?: string
-  readonly reason?: string
-}
-
-/** Snapshot returned by the spike Remote method. */
-export interface AccessGrantsSnapshot {
-  readonly plugin: typeof PLUGIN_ID
-  readonly grants: readonly never[]
-  readonly records: readonly SpikeRecord[]
-}
-
-/** Owner-only Host Remote service used by the Stage 0 spike and later UI. */
-export class AccessGrantsService extends TypertRemoteService {
-  private readonly records: SpikeRecord[] = []
-
-  constructor(ctx: HostContext) {
-    super(ctx, 'accessGrants')
-  }
-
-  /** Confirm the owner-only Remote path and return plugin identity. */
-  @Remote
-  ping(): { readonly ok: true; readonly plugin: typeof PLUGIN_ID } {
-    this.assertOwner()
-    return { ok: true, plugin: PLUGIN_ID }
-  }
-
-  /** Return Stage 0 observations; grants remain empty until Stage 2. */
-  @Remote
-  snapshot(): AccessGrantsSnapshot {
-    this.assertOwner()
-    return { plugin: PLUGIN_ID, grants: [], records: [...this.records] }
-  }
-
-  /** Record one spike observation. */
-  record(entry: SpikeRecord): void {
-    this.records.push(entry)
-  }
-
-  /** Plain in-process read used by integration checks. */
-  recordsSnapshot(): readonly SpikeRecord[] {
-    return [...this.records]
-  }
-
-  private assertOwner(): void {
-    const principal = principalOf((this.ctx as HostContext & { invocation?: unknown }).invocation)
-    if (principal !== undefined) {
-      throw new Error('access-grants: Remote methods are owner-only')
-    }
-  }
-}
-
-function sessionLookup(ctx: HostContext): (id: string) => SessionLike | undefined {
-  const sessions = ctx.get('sessions') as { get?: (id: string) => SessionLike | undefined } | undefined
-  return (id) => sessions?.get?.(id)
-}
-
-function identityOf(ctx: HostContext, exec: ToolExecution): AgentIdentity | undefined {
-  if (exec.agent === undefined) return undefined
-  const header: SessionHeader = exec.agent.session.header
-  return identifyAgent(header, sessionLookup(ctx))
-}
-
-function deny(reason: string, code = 'ACCESS_GRANTS_DENIED'): PreToolDecision {
-  return { kind: 'deny', reason, info: { name: 'AccessGrantsDenied', code } }
-}
-
-function answerAllows(answer: AskUserQuestionAnswer, questionId: string): boolean {
-  const item = answer.answers.find(candidate => candidate.id === questionId)
-  return item !== undefined && item.selected.includes('Allow') && item.custom === undefined
-}
-
-async function askForAllowance(
-  ctx: HostContext,
-  exec: ToolExecution,
-  tool: string,
-): Promise<{ readonly allow: boolean; readonly reason?: string }> {
-  const questions = ctx.get('userQuestions') as UserQuestionsService | undefined
-  if (questions === undefined) return { allow: false, reason: 'userQuestions service is unavailable' }
-  if (exec.agent === undefined) return { allow: false, reason: 'tool call has no live agent' }
-  const questionId = `${tool}:approval`
-  const question = {
-    id: questionId,
-    header: 'Access grants (Stage 0)',
-    question: `Allow ${tool} to run?`,
-    detail: 'Stage 0 spike question sent from tools/pre-execute.',
-    options: [{ label: 'Allow' }, { label: 'Deny' }],
-    intent: {
-      kind: 'approval' as const,
-      approve: 'Allow',
-      reject: 'Deny',
-      display: {
-        question: {
-          en: `Allow ${tool} to run?`,
-          ru: `Разрешить выполнение ${tool}?`,
-        },
-        detail: {
-          en: 'Stage 0 spike question sent from tools/pre-execute.',
-          ru: 'Тестовый вопрос Этапа 0, отправленный из tools/pre-execute.',
-        },
-      },
-    },
-  }
+function optionalService<T>(ctx: HostContext, serviceName: string): T | undefined {
   try {
-    const answer = await questions.ask({
-      agent: exec.agent,
-      questions: [question],
-      ...(exec.signal === undefined ? {} : { signal: exec.signal }),
-    })
-    if (answerAllows(answer, questionId)) return { allow: true }
-    return { allow: false, reason: 'the user did not allow the call' }
-  } catch (error: unknown) {
-    const code = typeof error === 'object' && error !== null && 'code' in error
-      ? String((error as { code: unknown }).code)
-      : 'PROVIDER_ERROR'
-    const message = error instanceof Error ? error.message : String(error)
-    return { allow: false, reason: `userQuestions.ask failed (${code}): ${message}` }
+    return ctx.get(serviceName) as T | undefined
+  } catch {
+    return undefined
   }
+}
+
+function sessionArg(args: readonly unknown[]): SessionLike | undefined {
+  const first = args[0]
+  if (typeof first !== 'object' || first === null) return undefined
+  const candidate = first as { id?: unknown; header?: unknown }
+  if (typeof candidate.id !== 'string' || candidate.header === undefined) return undefined
+  return first as SessionLike
 }
 
 /**
- * Mount the Stage 0 host spike.
+ * Mount the access-grants host runtime.
  * @param ctx - plugin context carrying the tools service.
+ * @param rawConfig - Cordis/Schemastery validated plugin configuration.
  */
-export function apply(ctx: HostContext): void {
-  const service = new AccessGrantsService(ctx)
+export function apply(ctx: HostContext, rawConfig: unknown): void {
+  const config = resolveHostConfig(rawConfig)
+  const logger = ctx.logger as LoggerLike | undefined
+  const audit = new AuditLog({
+    filePath: path.join(config.dataDir, 'audit.jsonl'),
+    ...(logger === undefined ? {} : { logger }),
+  })
+
+  const liveHeaders = new Map<string, SessionHeader>()
+  const sessionsService = optionalService<{
+    get?: (id: string) => SessionLike | undefined
+    list?: () => readonly SessionLike[]
+  }>(ctx, 'sessions')
+  const agentsService = optionalService<{
+    get?: (id: string) => { readonly session?: SessionLike } | undefined
+  }>(ctx, 'agents')
+
+  try {
+    for (const session of sessionsService?.list?.() ?? []) {
+      if (typeof session?.id === 'string' && session.header !== undefined) {
+        liveHeaders.set(session.id, session.header)
+      }
+    }
+  } catch {
+    // A transient registry failure only narrows the in-memory header map;
+    // fallback lookups still fail closed.
+  }
+
+  const headerOf = (sessionId: string): SessionHeader | undefined => {
+    const cached = liveHeaders.get(sessionId)
+    if (cached !== undefined) return cached
+    try {
+      const liveSession = sessionsService?.get?.(sessionId)
+      if (liveSession?.header !== undefined) {
+        liveHeaders.set(sessionId, liveSession.header)
+        return liveSession.header
+      }
+      const liveAgent = agentsService?.get?.(sessionId)
+      if (liveAgent?.session?.header !== undefined) {
+        liveHeaders.set(sessionId, liveAgent.session.header)
+        return liveAgent.session.header
+      }
+    } catch {
+      return undefined
+    }
+    return undefined
+  }
+
+  const policy = new PolicyManager({
+    policyPath: config.policyPath,
+    tenantId: config.tenantId,
+    workspaceRoots: [...config.workspaceRoots, process.cwd()],
+    workspaceRootsProvider: () => {
+      const roots: string[] = []
+      for (const header of liveHeaders.values()) {
+        if (typeof header.cwd === 'string' && header.cwd.length > 0) roots.push(header.cwd)
+      }
+      try {
+        for (const session of sessionsService?.list?.() ?? []) {
+          const cwd = session.header?.cwd
+          if (typeof cwd === 'string' && cwd.length > 0) roots.push(cwd)
+        }
+      } catch {
+        // Static roots still apply.
+      }
+      return roots
+    },
+    allowPolicyEdit: config.allowPolicyEdit,
+    autoReload: config.autoReloadPolicy,
+    reloadIntervalMs: config.policyReloadIntervalMs,
+    onEvent: (event) => auditPolicyEvent(audit, event),
+  })
+  const initialPolicy = policy.loadInitial()
+  if (!initialPolicy.ok) {
+    logger?.warn(`access-grants: initial policy load failed (${initialPolicy.error.code}): ${initialPolicy.error.message}`)
+  }
+
+  const store = new TenantStore({
+    dataDir: config.dataDir,
+    tenantId: config.tenantId,
+  })
+  const storeInit = store.init()
+  if (!storeInit.ok) {
+    audit.append({
+      type: 'storage_error',
+      code: storeInit.code,
+      message: storeInit.message,
+      at: Date.now(),
+    })
+    logger?.warn(`access-grants: state store failed closed (${storeInit.code}): ${storeInit.message}`)
+  }
+
+  const runtime = new Runtime({
+    config,
+    policy,
+    store,
+    audit,
+    headerOf,
+    hasLiveClient: () => hasLiveOwnerClient(optionalService<unknown>(ctx, 'typertGateway')),
+    askQuestions: () => optionalService<UserQuestionsService>(ctx, 'userQuestions'),
+  })
+
+  // Register the owner-only Remote service namespace.
+  new AccessGrantsService(ctx, runtime)
 
   // Declare that this plugin ships its own Settings page rather than an auto form.
   ctx.inject(['settings'], (scope) => {
@@ -186,81 +168,40 @@ export function apply(ctx: HostContext): void {
     scope.effect(() => settings.configure({ auto: false }, ctx.fiber), 'access-grants: settings presentation')
   })
 
-  const tools = ctx.get('tools') as ToolsService | undefined
+  ctx.effect(() => {
+    const disposeCreated = ctx.on('session/created', (...args: unknown[]) => {
+      const session = sessionArg(args)
+      if (session !== undefined) liveHeaders.set(session.id, session.header)
+    }, { global: true })
+    const disposeDisposed = ctx.on('session/disposed', (...args: unknown[]) => {
+      const session = sessionArg(args)
+      if (session !== undefined) liveHeaders.delete(session.id)
+    }, { global: true })
+    return () => {
+      disposeCreated()
+      disposeDisposed()
+    }
+  }, 'access-grants: session header cache')
+
+  ctx.effect(() => {
+    policy.startWatching()
+    return () => policy.dispose()
+  }, 'access-grants: policy watcher')
+
+  const tools = optionalService<ToolsService>(ctx, 'tools')
   if (tools === undefined) throw new Error('access-grants: tools service is required')
 
-  ctx.effect(() => ctx.on('tools/pre-execute', async (exec, next) => {
-    if (!STAGE0_TOOLS.has(exec.name)) return next()
-    const identity = identityOf(ctx, exec)
-    const recordBase = {
-      kind: 'pre-execute' as const,
-      tool: exec.name,
-      ...(exec.callId === undefined ? {} : { callId: exec.callId }),
-      ...(identity === undefined ? {} : { identity }),
-    }
-
-    try {
-      switch (exec.name) {
-        case STAGE0_DENY: {
-          service.record({ ...recordBase, decision: 'deny', reason: 'stage0: denied by pre-execute' })
-          return deny('stage0: denied by pre-execute')
-        }
-        case STAGE0_ASK: {
-          service.record({ ...recordBase, decision: 'ask' })
-          return {
-            kind: 'ask',
-            reason: 'stage0: approval requested',
-            displayReason: {
-              en: `Stage 0 asks for approval to run ${exec.name}.`,
-              ru: `Этап 0 запрашивает подтверждение для ${exec.name}.`,
-            },
-          }
-        }
-        case STAGE0_ALLOW: {
-          service.record({ ...recordBase, decision: 'allow' })
-          return { kind: 'allow' }
-        }
-        case STAGE0_DELEGATE: {
-          service.record({ ...recordBase, decision: 'delegate' })
-          return next()
-        }
-        case STAGE0_USER_QUESTION:
-        case STAGE0_GUARD_AFTER_APPROVAL: {
-          const outcome = await askForAllowance(ctx, exec, exec.name)
-          if (outcome.allow) {
-            service.record({ ...recordBase, decision: 'allow' })
-            return { kind: 'allow' }
-          }
-          const reason = outcome.reason ?? 'the user did not allow the call'
-          service.record({ ...recordBase, decision: 'deny', reason })
-          return deny(`stage0: ${reason}`, 'ACCESS_GRANTS_ASK_DENIED')
-        }
-        default: {
-          return next()
-        }
-      }
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error)
-      service.record({ ...recordBase, decision: 'deny', reason: message })
-      return deny(`stage0: pre-execute failed: ${message}`, 'ACCESS_GRANTS_INTERNAL')
-    }
+  ctx.effect(() => ctx.on('tools/pre-execute', async (exec: ToolExecution, next: () => Promise<PreToolDecision>) => {
+    return runtime.preExecute(exec, next)
   }), 'access-grants: pre-execute')
 
-  ctx.effect(() => tools.guard((exec) => {
-    if (!STAGE0_TOOLS.has(exec.name)) return undefined
-    const identity = identityOf(ctx, exec)
-    const recordBase = {
-      kind: 'guard' as const,
-      tool: exec.name,
-      ...(exec.callId === undefined ? {} : { callId: exec.callId }),
-      ...(identity === undefined ? {} : { identity }),
-    }
-    if (GUARD_DENIED_TOOLS.has(exec.name)) {
-      const reason = 'stage0: guard denied after pre-execute approval'
-      service.record({ ...recordBase, decision: 'deny', reason })
-      return reason
-    }
-    service.record({ ...recordBase, decision: 'allow' })
-    return undefined
-  }), 'access-grants: guard')
+  ctx.effect(() => tools.guard((exec) => guardDenialString(runtime.guard(exec))), 'access-grants: guard')
+
+  ctx.effect(() => {
+    const timer = setInterval(() => {
+      runtime.cleanupExpired()
+    }, config.expirySweepIntervalMs)
+    if (typeof timer.unref === 'function') timer.unref()
+    return () => clearInterval(timer)
+  }, 'access-grants: expiry sweep')
 }

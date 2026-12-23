@@ -241,6 +241,14 @@ export class PolicyManager {
     return this.readFromDisk('save')
   }
 
+  /** Validate policy text without touching state, files or audit events. */
+  validate(rawText: unknown): { readonly ok: true; readonly policy: Policy; readonly hash: string } | { readonly ok: false; readonly error: PolicyHostError } {
+    if (typeof rawText !== 'string') {
+      return { ok: false, error: { code: 'policy.invalid_type', message: 'Policy text must be a string' } }
+    }
+    return this.parseAndValidate(rawText)
+  }
+
   getState(): PolicyStateSnapshot {
     return {
       policy: this.policy,
