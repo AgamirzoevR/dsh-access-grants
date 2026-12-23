@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
 import {
-  mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, statSync, existsSync,
+  mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, statSync, existsSync, symlinkSync, lstatSync,
 } from 'node:fs';
 import { TenantStore } from '../src/host/tenant-store.ts';
 
@@ -204,6 +204,131 @@ test('TenantStore rejects foreign tenant state and malformed grant records on lo
     const initCorrupt = corrupt.init();
     assert.equal(initCorrupt.ok, false);
     assert.equal(initCorrupt.code, 'storage_corrupt');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('TenantStore enforces restrictive permissions on POSIX', () => {
+  if (process.platform === 'win32') return;
+  const root = tempRoot();
+  try {
+    const { store, dataDir } = makeStore(root);
+    assert.equal(store.init().ok, true);
+    assert.equal(store.addGrant('s-1', grant()).ok, true);
+    assert.equal(statSync(dataDir).mode & 0o777, 0o700);
+    assert.equal(statSync(path.join(dataDir, 'state.json')).mode & 0o777, 0o600);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('TenantStore fails closed on symlinked state files and data directories', () => {
+  const root = tempRoot();
+  try {
+    const dataDir = path.join(root, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    const target = path.join(root, 'target.json');
+    writeFileSync(target, JSON.stringify({
+      version: 1,
+      tenantId: 'acme',
+      metadata: { createdAt: 1, updatedAt: 1 },
+      sessions: [],
+    }), 'utf8');
+    const stateLink = path.join(dataDir, 'state.json');
+    try {
+      symlinkSync(target, stateLink, 'file');
+    } catch {
+      // Windows without symlink privileges: test directory junction below if possible.
+    }
+    if (existsSync(stateLink) && lstatSync(stateLink).isSymbolicLink()) {
+      const linked = new TenantStore({ dataDir, tenantId: 'acme', now: () => 10 });
+      const init = linked.init();
+      assert.equal(init.ok, false);
+      assert.equal(init.code, 'storage_corrupt');
+      assert.match(linked.getError().message, /symlink|regular/i);
+    }
+
+    const realData = path.join(root, 'real-data');
+    mkdirSync(realData, { recursive: true });
+    const dataLink = path.join(root, 'data-link');
+    try {
+      symlinkSync(realData, dataLink, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      return;
+    }
+    if (!lstatSync(dataLink).isSymbolicLink()) return;
+    const linkedDir = new TenantStore({ dataDir: dataLink, tenantId: 'acme', now: () => 10 });
+    const dirInit = linkedDir.init();
+    assert.equal(dirInit.ok, false);
+    assert.equal(dirInit.code, 'storage_corrupt');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('TenantStore refuses to overwrite a state file replaced by a symlink', () => {
+  const root = tempRoot();
+  try {
+    const { store, dataDir } = makeStore(root);
+    assert.equal(store.init().ok, true);
+    assert.equal(store.addGrant('s-1', grant()).ok, true);
+    const statePath = path.join(dataDir, 'state.json');
+    const target = path.join(root, 'outside.json');
+    writeFileSync(target, '{"outside":true}\n', 'utf8');
+    rmSync(statePath, { force: true });
+    try {
+      symlinkSync(target, statePath, 'file');
+    } catch {
+      return;
+    }
+    const mutation = store.addGrant('s-1', grant({ id: 'g-2' }));
+    assert.equal(mutation.ok, false);
+    assert.notEqual(store.getError(), null);
+    assert.equal(readFileSync(target, 'utf8'), '{"outside":true}\n');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('TenantStore rejects invalid UTF-8, oversized and hostile state files without throwing', () => {
+  const root = tempRoot();
+  try {
+    const dataDir = path.join(root, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    const statePath = path.join(dataDir, 'state.json');
+    const openStore = () => new TenantStore({ dataDir, tenantId: 'acme', now: () => 10 });
+
+    writeFileSync(statePath, Buffer.from([0xff, 0xfe, 0xfd]));
+    const invalidUtf8 = openStore().init();
+    assert.equal(invalidUtf8.ok, false);
+    assert.equal(invalidUtf8.code, 'storage_corrupt');
+
+    writeFileSync(statePath, ' '.repeat(8 * 1024 * 1024 + 1), 'utf8');
+    const oversized = openStore().init();
+    assert.equal(oversized.ok, false);
+    assert.equal(oversized.code, 'storage_corrupt');
+
+    const sessions = Array.from({ length: 10_001 }, (_, index) => ({ sessionId: `s${index}`, grants: [] }));
+    writeFileSync(statePath, JSON.stringify({
+      version: 1,
+      tenantId: 'acme',
+      metadata: { createdAt: 1, updatedAt: 1 },
+      sessions,
+    }), 'utf8');
+    const tooManySessions = openStore().init();
+    assert.equal(tooManySessions.ok, false);
+    assert.equal(tooManySessions.code, 'storage_corrupt');
+
+    writeFileSync(statePath, `{"version":1,"tenantId":"acme","metadata":{"createdAt":1,"updatedAt":1},"sessions":[],"extra":${'['.repeat(2000)}${']'.repeat(2000)}}`, 'utf8');
+    const hostile = openStore().init();
+    assert.equal(hostile.ok, false);
+    assert.equal(hostile.code, 'storage_corrupt');
+
+    writeFileSync(statePath, '['.repeat(50000) + ']'.repeat(50000), 'utf8');
+    const deep = openStore().init();
+    assert.equal(deep.ok, false);
+    assert.equal(deep.code, 'storage_corrupt');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

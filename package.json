@@ -38,7 +38,15 @@
     "lib",
     "locale",
     "docs/adr",
-    "README.md"
+    "docs/GLOSSARY.md",
+    "docs/SPIKE.md",
+    "docs/SECURITY.md",
+    "docs/COMPATIBILITY.md",
+    "docs/AUDIT.md",
+    "docs/SBOM.md",
+    "docs/sbom.cdx.json",
+    "README.md",
+    "README.en.md"
   ],
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.2.1 <5.0.0",
@@ -55,7 +63,9 @@
     "check:zero-deps": "node scripts/check-zero-deps.mjs",
     "check:banned-apis": "node scripts/check-banned-apis.mjs",
     "check:core": "node scripts/check-core-autonomy.mjs",
-    "check": "npm run typecheck && npm run test && npm run build && npm run check:zero-deps && npm run check:banned-apis && npm run check:core",
+    "check:locale": "node scripts/check-locale.mjs",
+    "check:client-bundle": "node scripts/check-client-bundle.mjs",
+    "check": "npm run typecheck && npm run test && npm run build && npm run check:zero-deps && npm run check:banned-apis && npm run check:core && npm run check:locale && npm run check:client-bundle",
     "verify:dsh": "node scripts/verify-dsh.mjs",
     "ui:harness": "node scripts/ui-harness.mjs"
   },

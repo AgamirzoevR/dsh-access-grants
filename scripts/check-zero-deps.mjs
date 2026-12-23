@@ -229,12 +229,57 @@ export async function checkZeroDeps(root = projectRoot) {
     }
   }
 
+  if (Object.hasOwn(pkg, 'optionalDependencies')) {
+    const value = pkg.optionalDependencies;
+    const isEmptyObject =
+      value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0;
+    if (!isEmptyObject) {
+      const keys = value !== null && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : [];
+      errors.push(`package.json: "optionalDependencies" must be absent or an empty object${keys.length > 0 ? ` (${keys.join(', ')})` : ''}`);
+    }
+  }
+  for (const field of ['bundledDependencies', 'bundleDependencies']) {
+    if (!Object.hasOwn(pkg, field)) continue;
+    const value = pkg[field];
+    const isEmpty = value === false
+      || (Array.isArray(value) && value.length === 0)
+      || (value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0);
+    if (!isEmpty) errors.push(`package.json: "${field}" must be absent or empty`);
+  }
+
   const peerDependencies =
     pkg.peerDependencies !== null &&
     typeof pkg.peerDependencies === 'object' &&
     !Array.isArray(pkg.peerDependencies)
       ? pkg.peerDependencies
       : {};
+  for (const [name, range] of Object.entries(peerDependencies)) {
+    if (!name.startsWith('@deepseek-ai/') && name !== 'react' && name !== 'react-dom') {
+      errors.push(`package.json: peerDependencies must contain only @deepseek-ai/*, react and react-dom (found "${name}")`);
+    }
+    if (typeof range !== 'string' || range.trim().length === 0) {
+      errors.push(`package.json: peerDependencies["${name}"] must be a non-empty range string`);
+    }
+  }
+
+  const allowedDevDependencies = new Set([
+    'typescript',
+    'esbuild',
+    '@types/node',
+    '@types/react',
+    '@types/react-dom',
+  ]);
+  if (pkg.devDependencies !== undefined) {
+    if (pkg.devDependencies === null || typeof pkg.devDependencies !== 'object' || Array.isArray(pkg.devDependencies)) {
+      errors.push('package.json: "devDependencies" must be an object when present');
+    } else {
+      for (const name of Object.keys(pkg.devDependencies)) {
+        if (!allowedDevDependencies.has(name)) {
+          errors.push(`package.json: devDependency "${name}" is not in the agreed build-only set (${[...allowedDevDependencies].join(', ')})`);
+        }
+      }
+    }
+  }
 
   const files = await listSourceFiles(resolvedRoot);
 

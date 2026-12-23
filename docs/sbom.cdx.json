@@ -1,0 +1,136 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "serialNumber": "urn:uuid:6b9f6c1e-4d0a-4f5e-9a53-0d8f2c6e7a10",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-23T00:00:00Z",
+    "tools": [
+      {
+        "vendor": "dsh-access-grants",
+        "name": "manual-sbom",
+        "version": "1"
+      }
+    ],
+    "component": {
+      "type": "application",
+      "bom-ref": "pkg:npm/dsh-access-grants@0.0.0",
+      "name": "dsh-access-grants",
+      "version": "0.0.0",
+      "description": "Fine-grained, verifiable tool access grants for DeepSeek Harness (DSH) sessions.",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "dsh:runtimeDependencies",
+          "value": "none"
+        },
+        {
+          "name": "dsh:networkOrTelemetry",
+          "value": "none"
+        },
+        {
+          "name": "dsh:clientBundleSpecifiers",
+          "value": "baseline allowlist: react, react/jsx-runtime, react-dom, react-dom/client (provided by DSH shell); current requires: react, react-dom, react/jsx-runtime"
+        },
+        {
+          "name": "dsh:devDependenciesBuildOnly",
+          "value": "typescript, esbuild, @types/node, @types/react, @types/react-dom"
+        }
+      ]
+    }
+  },
+  "components": [
+    {
+      "type": "framework",
+      "bom-ref": "peer-cordis",
+      "name": "@deepseek-ai/cordis",
+      "version": ">=4.2.1 <5.0.0",
+      "scope": "optional",
+      "description": "Peer dependency provided by DSH host; not bundled."
+    },
+    {
+      "type": "library",
+      "bom-ref": "peer-typert-protocol",
+      "name": "@deepseek-ai/dsh-typert-protocol",
+      "version": ">=0.2.2-rc.1 <0.4.0",
+      "scope": "optional",
+      "description": "Peer dependency provided by DSH host; not bundled."
+    },
+    {
+      "type": "library",
+      "bom-ref": "peer-schemastery",
+      "name": "@deepseek-ai/schemastery",
+      "version": ">=3.20.0 <4.0.0",
+      "scope": "optional",
+      "description": "Peer dependency provided by DSH host; not bundled."
+    },
+    {
+      "type": "library",
+      "bom-ref": "peer-react",
+      "name": "react",
+      "version": ">=18.2.0 <20.0.0",
+      "scope": "optional",
+      "description": "Peer dependency provided by DSH shell baseline; not bundled."
+    },
+    {
+      "type": "library",
+      "bom-ref": "peer-react-dom",
+      "name": "react-dom",
+      "version": ">=18.2.0 <20.0.0",
+      "scope": "optional",
+      "description": "Peer dependency provided by DSH shell baseline; not bundled."
+    },
+    {
+      "type": "library",
+      "bom-ref": "dev-typescript",
+      "name": "typescript",
+      "version": "^6.0.3",
+      "scope": "excluded",
+      "description": "Build/test devDependency only; not shipped."
+    },
+    {
+      "type": "library",
+      "bom-ref": "dev-esbuild",
+      "name": "esbuild",
+      "version": "^0.28.2",
+      "scope": "excluded",
+      "description": "Build/test devDependency only; not shipped."
+    },
+    {
+      "type": "library",
+      "bom-ref": "dev-types-node",
+      "name": "@types/node",
+      "version": "^26.6.12",
+      "scope": "excluded",
+      "description": "Build/test type declarations only; not shipped."
+    },
+    {
+      "type": "library",
+      "bom-ref": "dev-types-react",
+      "name": "@types/react",
+      "version": "^19.3.4",
+      "scope": "excluded",
+      "description": "Build/test type declarations only; not shipped."
+    },
+    {
+      "type": "library",
+      "bom-ref": "dev-types-react-dom",
+      "name": "@types/react-dom",
+      "version": "^19.3.0",
+      "scope": "excluded",
+      "description": "Build/test type declarations only; not shipped."
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "pkg:npm/dsh-access-grants@0.0.0",
+      "dependsOn": []
+    }
+  ]
+}

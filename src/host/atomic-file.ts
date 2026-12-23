@@ -8,6 +8,7 @@ import {
   chmodSync,
   closeSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   renameSync,
@@ -37,16 +38,35 @@ export interface AtomicWriteOptions {
 }
 
 /** Atomically replace `target` with `content` using temp + fsync + rename. */
+/** Refuse to replace a symbolic-link target (missing targets are allowed). */
+function assertNotSymlinkTarget(target: string): void {
+  try {
+    if (lstatSync(target).isSymbolicLink()) {
+      throw new Error('refusing to replace a symbolic link')
+    }
+  } catch (error: unknown) {
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return
+    throw error
+  }
+}
+
+/** Atomically replace `target` with `content` using temp + fsync + rename. */
 export function writeAtomicFile(target: string, content: string, options: AtomicWriteOptions = {}): void {
   const directory = path.dirname(target)
   if (options.ensureDir === true) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
+    try {
+      chmodSync(directory, 0o700)
+    } catch {
+      // Best effort on platforms without POSIX permissions (Windows).
+    }
   }
   tempCounter += 1
   const temp = path.join(directory, `.${path.basename(target)}.${String(process.pid)}.${String(Date.now())}.${String(tempCounter)}.tmp`)
   const mode = options.mode ?? 0o600
   let fd: number | undefined
   try {
+    assertNotSymlinkTarget(target)
     fd = openSync(temp, 'wx', mode)
     writeAllSync(fd, content)
     try {
@@ -56,6 +76,7 @@ export function writeAtomicFile(target: string, content: string, options: Atomic
     }
     closeSync(fd)
     fd = undefined
+    assertNotSymlinkTarget(target)
     renameSync(temp, target)
     try {
       chmodSync(target, mode)

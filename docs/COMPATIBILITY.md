@@ -1,0 +1,107 @@
+# dsh-access-grants — DSH Compatibility
+
+## English
+
+### 1. Supported versions
+
+`package.json` declares `engines.dsh: ">=0.2.2-rc.1 <0.4.0"`. The plugin never checks a version string at runtime; differences are isolated in `src/compat/` and detected structurally.
+
+| DSH version | Status | Evidence |
+|---|---|---|
+| `0.3.0-rc.4` | **Verified end-to-end locally** | `npm run build` + `npm run verify:dsh` (real host composition, 20 checks: allow/deny/ask, approval options, grants/revoke/TTL/uses, session settings, subagent inheritance, fork, resume after restart, owner-only Remote, headless no-answerer, audit, corrupt policy recovery, workspace policy rejection); `npm run ui:harness` + browser scenarios for header chip/panel, Settings editor, approval card, EN/RU switch and built-in permission control. Stage 4 rerun after the compat adapters: header chip/panel on a real `controller-create` session, `ag_read` allow, `ag_edit` approval card (safe default “once”, 15-minute choice, grant chip `1`, Settings grants table, revoke → chip `0`), Settings DOM bridge, policy editor/profiles/audit, built-in Workspace Write control, zero console errors |
+| `0.2.2-rc.1` | **Source + contract verified; real e2e NOT run** | DSH `0.2.2-rc.1` packages were not downloaded or installed (project restriction). Verified against tag `dsh-v0.2.2-rc.1` sources (local partial clone, commit `66491b0`) and contract tests `test/compat-host.test.mjs`, `test/compat-client.test.mjs` |
+
+### 2. What was verified for 0.2.2-rc.1 (by source reading and contract tests)
+
+- Host plugin shape (`name`, `inject`, `Config`, `apply`, ESM entry; function-plugin without default export).
+- `tools/pre-execute`, `PreToolDecision` variants, `ctx.tools.guard()` returning `string | undefined` (no `ToolGuardDenial`).
+- `ctx.userQuestions.ask` blocking request without `wait`/`timeoutMs`; `intent.approval` uses `always` while 0.3 uses `remember` — the plugin never uses `intent.approval` and sends a generic question; both versions may reject caller with `NO_PROVIDER`, `CALLER_NOT_LIVE`, `DELEGATED_CALLER`, `ASK_ABORTED`, `ASK_CANCELLED`.
+- `ctx.userQuestions` question list forwards plugin-owned item fields to the browser waterfall (`accessGrantsApproval`); if a build strips unknown fields, the host still validates the answer and DSH's generic card is the fallback.
+- `SessionHeader` fields (`version`, `id`, `createdAt`, `cwd`, `parentSession`, `isSeeded`, `origin`, `delegationDepth`, `agentPreset`); `origin` only `'subagent'` in 0.2.2 (`side`/`rewind` appear in 0.3 and are treated as non-subagent main sessions).
+- Cold-session metadata: `ctx.sessionData.open(id, { mode: 'read' })` in 0.3; `ctx.sessionPersistence.stat(id)` returning `SessionPersistenceSnapshot` with `header` in 0.2.2. The host adapter feature-detects `sessionData.open` first and falls back to `sessionPersistence.stat`; failures return `undefined` (fail closed). Service names are resolved inside `src/compat/dsh.ts`.
+- Client manifest/loader: `dsh.client` (`platform: 'web'`, `inject`), lazy-CJS `window.__ModuleLoader__.load({ id, factory })` shared format; `exports["./client"]`; no `meta`/`deps`/`provides` in the wrapper (compatible with 0.2.2 loader; 0.3 accepts the same shape).
+- Client services: `ctx.locale.register(ns, { en, ru })` (with per-locale 3-arg fallback), `getLocale().active`, `bind`; `ctx.slots.inject` + `ctx.slots.register`; `conversation.session.header.actions`, `settings.section`, `conversation.composer` chain; `useSessions` standard root-slot hook and `sessions.list` fallback; structural `PendingQuestion` carrier (`kind`, `questions`, `snapshot`, `subscribe`, `answer`, `dismiss`); `ctx.remote.$mount`.
+- Owner-only Remote/Typert/SRC gateway behavior and `principalOf` (same contract in both tags).
+- Baseline modules: React 18 in 0.2.2 shell vs React 19 provided by `ui-react` in 0.3; plugin declares `react`/`react-dom` peers `>=18.2.0 <20.0.0`. The allowlist is the DSH baseline set (`react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`); the current bundle requires `react`, `react-dom`, `react/jsx-runtime`.
+- `settings.configure({ auto: false })`, `settings.section` slot, `engines.dsh` compatibility check with `includePrerelease: true` (same rules in both tags).
+
+### 3. What was NOT verified for 0.2.2-rc.1
+
+- No real DSH `0.2.2-rc.1` process launch, profile boot, plugin loading or bundle execution in its client shell.
+- No Web UI/DOM e2e on 0.2.2: the Settings transition bridge (`[data-shortcut-modal="settings"]`, account menu markers, localized Settings label) is verified only on 0.3.0-rc.4; if markup differs it degrades to manual Settings navigation.
+- No real approval-card e2e on 0.2.2; source-reading only confirmed question forwarding and `PendingQuestion` shape.
+- No real Typert/SRC invocation of the 11 `accessGrants` methods through the 0.2.2 gateway.
+- No verification of published npm tarballs for 0.2.2-rc.1 against the tag (tag manifests use workspace: ranges).
+- React 18 runtime behavior of the client bundle (JSX automatic runtime, portals) was not executed in a 0.2.2 shell.
+
+To complete 0.2.2 e2e later (requires explicit permission to install its packages into an isolated environment): prepare a separate profile/environment with `0.2.2-rc.1`, run a smoke scenario equivalent to `verify:dsh`/`ui:harness` (header chip, Settings, allow/deny/ask, approval card, locale switch), then update this document.
+
+### 4. Compatibility adapters (`src/compat/`)
+
+- `src/compat/dsh.ts` (host): string-only guard normalization; blocking `userQuestions` without `wait`/`timeoutMs`; structural owner-stream detection (`hasLiveClient`); user-question failure-code classification (shared codes + 0.3-only `PROVIDER_ERROR`/`ASK_TIMED_OUT`); cold-session header lookup (`sessionData.open` → `sessionPersistence.stat`).
+- `src/compat/client.ts` (browser): structural types for locale/slots/remote APIs; active locale resolution; locale dictionary registration with 2-arg map and 3-arg fallback; slot registration with `inject` or direct `register`; strict Remote mount with disposer validation; no DSH value imports.
+- `src/dsh-types.ts`, `src/ambient.d.ts`: local structural contracts so the repo type-checks without installing DSH packages.
+- Contract tests: `test/compat.test.mjs`, `test/compat-host.test.mjs`, `test/compat-client.test.mjs` cover both version shapes.
+
+### 5. Known limitations inherited from the Web UI (Stage 3)
+
+- `useNow` refreshes every 5 s and also reads `Date.now()` on render so a fresh grant is not hidden by a stale tick; the host clock remains authoritative for enforcement. Clock rollback keeps the larger loaded value (fail closed display).
+- DOM bridge for “Open settings” depends on DSH Settings modal/menu markup and localized section label; silent degradation to manual navigation on markup changes (never grants access).
+- Client localization is by machine codes; unknown future codes fall back to the server message (possibly English) in parentheses. Host approval option labels use `config.locale`, while the client card localizes option labels by `kind`/`ttl` and submits the exact host label.
+- Unsaved policy edits are protected by a dirty banner and `beforeunload`; switching Settings sections inside the SPA modal without reload is not intercepted.
+- `"session"` TTL has no end-of-session event in DSH (persists across resume until revoke/exhaust/cleanup).
+- Headless `ask` without owner client is bounded by `askGraceMs` and fails closed.
+- `refreshSessionSoon` uses two delayed snapshot refreshes (150 ms, 700 ms); a slow host may update later while keeping the last successful snapshot.
+
+## Русский
+
+### 1. Поддерживаемые версии
+
+`package.json` объявляет `engines.dsh: ">=0.2.2-rc.1 <0.4.0"`. Плагин не проверяет строку версии в рантайме; различия изолированы в `src/compat/` и определяются структурно.
+
+| Версия DSH | Статус | Подтверждение |
+|---|---|---|
+| `0.3.0-rc.4` | **Проверено e2e локально** | `npm run build` + `npm run verify:dsh` (реальная хост-композиция, 20 проверок: allow/deny/ask, варианты подтверждения, гранты/отзыв/TTL/использования, настройки сессии, наследование субагентами, форк, resume после перезапуска, owner-only Remote, headless без answerer'а, аудит, восстановление после битой политики, отклонение политики в workspace); `npm run ui:harness` + браузерные сценарии chip/панели, редактора Settings, карточки подтверждения, переключения EN/RU и штатного permission-переключателя. Повторный прогон Этапа 4 после compat-адаптеров: chip/панель на реальной сессии `controller-create`, `ag_read` allow, карточка `ag_edit` (default «один раз», выбор «15 мин», chip «Права: 1», таблица грантов в Settings, отзыв → chip 0), DOM-мост Settings, редактор политики/профили/аудит, штатный «Запись в рабочей области», ошибок в консоли нет |
+| `0.2.2-rc.1` | **Проверено по исходникам и контрактным тестам; реальный e2e НЕ проводился** | Пакеты `0.2.2-rc.1` не скачивались и не устанавливались (ограничение проекта). Проверено по исходникам тега `dsh-v0.2.2-rc.1` (локальный partial clone, commit `66491b0`) и контрактным тестам `test/compat-host.test.mjs`, `test/compat-client.test.mjs` |
+
+### 2. Что проверено для 0.2.2-rc.1 (по исходникам и контрактным тестам)
+
+- Форма host-плагина (`name`, `inject`, `Config`, `apply`, ESM entry; function-plugin без default export).
+- `tools/pre-execute`, варианты `PreToolDecision`, `ctx.tools.guard()`, возвращающий `string | undefined` (без `ToolGuardDenial`).
+- `ctx.userQuestions.ask` — blocking-запрос без `wait`/`timeoutMs`; `intent.approval` использует `always` (в 0.3 — `remember`), но плагин его не использует и отправляет generic-вопрос; оба версии могут вернуть `NO_PROVIDER`, `CALLER_NOT_LIVE`, `DELEGATED_CALLER`, `ASK_ABORTED`, `ASK_CANCELLED`.
+- Список вопросов `ctx.userQuestions` передаёт plugin-owned поля вопроса в браузерный waterfall (`accessGrantsApproval`); если сборка отбросит неизвестные поля, host всё равно строго проверит ответ, а штатная карточка DSH станет fallback.
+- Поля `SessionHeader` (`version`, `id`, `createdAt`, `cwd`, `parentSession`, `isSeeded`, `origin`, `delegationDepth`, `agentPreset`); в 0.2.2 `origin` только `'subagent'` (`side`/`rewind` появились в 0.3 и трактуются как не-субагентские main-сессии).
+- Cold-session метаданные: `ctx.sessionData.open(id, { mode: 'read' })` в 0.3; `ctx.sessionPersistence.stat(id)` → `SessionPersistenceSnapshot` с `header` в 0.2.2. Адаптер сначала проверяет наличие `sessionData.open`, затем fallback на `sessionPersistence.stat`; ошибки → `undefined` (fail closed). Имена сервисов определяются внутри `src/compat/dsh.ts`.
+- Манифест/загрузчик клиента: `dsh.client` (`platform: 'web'`, `inject`), общий lazy-CJS формат `window.__ModuleLoader__.load({ id, factory })`, `exports["./client"]`; без `meta`/`deps`/`provides` в обёртке (совместимо с загрузчиком 0.2.2; 0.3 принимает ту же форму).
+- Клиентские сервисы: `ctx.locale.register(ns, { en, ru })` (с fallback на 3-аргументную форму), `getLocale().active`, `bind`; `ctx.slots.inject` + `ctx.slots.register`; слоты `conversation.session.header.actions`, `settings.section`, chain `conversation.composer`; стандартный хук `useSessions` корневого слота и fallback `sessions.list`; структурный carrier `PendingQuestion` (`kind`, `questions`, `snapshot`, `subscribe`, `answer`, `dismiss`); `ctx.remote.$mount`.
+- Owner-only Remote/Typert/SRC gateway и `principalOf` (одинаковый контракт в обоих тегах).
+- Baseline-модули: React 18 в оболочке 0.2.2 vs React 19 из `ui-react` в 0.3; плагин объявляет peer `react`/`react-dom` `>=18.2.0 <20.0.0`. Разрешённый список — baseline DSH (`react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`); текущий бандл требует `react`, `react-dom`, `react/jsx-runtime`.
+- `settings.configure({ auto: false })`, слот `settings.section`, проверка `engines.dsh` с `includePrerelease: true` (одинаковые правила в обоих тегах).
+
+### 3. Что НЕ проверено для 0.2.2-rc.1
+
+- Реальный запуск процесса DSH `0.2.2-rc.1`, загрузка профиля/плагина и выполнение бандла в его клиентской оболочке.
+- Web UI/DOM e2e на 0.2.2: DOM-мост перехода в Settings (`[data-shortcut-modal="settings"]`, маркеры меню аккаунта, локализованная подпись Settings) проверен только на 0.3.0-rc.4; при другой разметке он деградирует до ручного открытия Settings.
+- Реальный e2e карточки подтверждения на 0.2.2; по исходникам подтверждены только передача вопроса и форма `PendingQuestion`.
+- Реальный вызов 11 методов `accessGrants` через Typert/SRC gateway 0.2.2.
+- Соответствие опубликованных npm-тарболов `0.2.2-rc.1` тегу (в теге манифесты используют `workspace:`-диапазоны).
+- Поведение клиентского бандла под React 18 (automatic JSX runtime, порталы) в оболочке 0.2.2.
+
+Чтобы закрыть e2e 0.2.2 позже (нужно явное разрешение на установку её пакетов в изолированное окружение): подготовить отдельное окружение/профиль `0.2.2-rc.1`, прогнать smoke-сценарий, аналогичный `verify:dsh`/`ui:harness` (chip, Settings, allow/deny/ask, карточка, смена языка), и обновить этот документ.
+
+### 4. Адаптеры совместимости (`src/compat/`)
+
+- `src/compat/dsh.ts` (host): нормализация guard только к строке; blocking `userQuestions` без `wait`/`timeoutMs`; структурное определение живого owner-потока (`hasLiveClient`); классификация ошибок `userQuestions` (общие коды + `PROVIDER_ERROR`/`ASK_TIMED_OUT` только в 0.3); cold-session lookup (`sessionData.open` → `sessionPersistence.stat`).
+- `src/compat/client.ts` (browser): структурные типы locale/slots/remote API; определение активной локали; регистрация словарей 2-аргументной формой с fallback на 3-аргументную; регистрация слота через `inject` или прямой `register`; монтирование strict Remote с проверкой disposer; без value-импортов DSH.
+- `src/dsh-types.ts`, `src/ambient.d.ts`: локальные структурные контракты для typecheck без установки пакетов DSH.
+- Контрактные тесты: `test/compat.test.mjs`, `test/compat-host.test.mjs`, `test/compat-client.test.mjs` покрывают формы обеих версий.
+
+### 5. Известные ограничения, унаследованные от Web UI (Этап 3)
+
+- `useNow` обновляется каждые 5 с и дополнительно читает `Date.now()` на рендере, чтобы свежий грант не скрывался отставшим тиком; для принудительного исполнения авторитетны часы хоста. При откате часов удерживается большее значение (fail-closed отображение).
+- DOM-мост «Открыть настройки» зависит от разметки модалки/меню Settings и локализованной подписи секции; при изменении разметки молча деградирует до ручного перехода (права не выдаёт).
+- Локализация клиента по машинным кодам; неизвестные будущие коды показывают серверное сообщение (возможно, на английском) в скобках. Подписи опций approval-вопроса у хоста — на языке `config.locale`, клиентская карточка локализует их по `kind`/`ttl` и отправляет точную host-подпись.
+- Несохранённые изменения политики защищены баннером и `beforeunload`; переключение секций Settings внутри SPA-модалки без перезагрузки не перехватывается.
+- У `"session"` TTL нет события конца сессии в DSH (живёт через resume до отзыва/исчерпания/очистки).
+- Headless `ask` без owner-клиента ограничен `askGraceMs` и завершается отказом.
+- `refreshSessionSoon` делает два отложенных обновления snapshot (150 мс, 700 мс); при медленном хосте обновление может прийти позже, сохраняя последний успешный snapshot.

@@ -10,7 +10,6 @@
 import { createHash } from 'node:crypto'
 import {
   lstatSync,
-  readFileSync,
   realpathSync,
   statSync,
   unwatchFile,
@@ -18,6 +17,7 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 import { writeAtomicFile } from './atomic-file.ts'
+import { decodeUtf8Strict, readRegularFileSync } from './file-safety.ts'
 import {
   MAX_POLICY_TEXT_LENGTH,
   parsePolicyJson,
@@ -324,25 +324,25 @@ export class PolicyManager {
     const safety = this.checkPathSafety('read')
     if (!safety.ok) return this.failLoad(safety.error, source, at)
 
-    let buffer: Buffer
-    try {
-      const info = statSync(this.configuredPath)
-      if (!info.isFile()) {
-        return this.failLoad({ code: 'policy.read_failed', message: 'Policy path is not a regular file' }, source, at)
+    const loaded = readRegularFileSync(this.configuredPath, POLICY_FILE_MAX_BYTES)
+    if (!loaded.ok) {
+      if (loaded.code === 'symlink') {
+        return this.failLoad({ code: 'policy.symlink', message: 'Policy path must not be a symbolic link' }, source, at)
       }
-      if (info.size > POLICY_FILE_MAX_BYTES) {
+      if (loaded.code === 'too_large') {
         return this.failLoad({ code: 'policy.too_large', message: 'Policy file exceeds the maximum allowed size' }, source, at)
       }
-      buffer = readFileSync(this.configuredPath)
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error)
-      return this.failLoad({ code: 'policy.read_failed', message: `Unable to read policy: ${message}` }, source, at)
+      if (loaded.code === 'not_file') {
+        return this.failLoad({ code: 'policy.read_failed', message: 'Policy path is not a regular file' }, source, at)
+      }
+      if (loaded.code === 'not_found') {
+        return this.failLoad({ code: 'policy.read_failed', message: 'Unable to read policy: file does not exist' }, source, at)
+      }
+      return this.failLoad({ code: 'policy.read_failed', message: `Unable to read policy: ${loaded.message}` }, source, at)
     }
 
-    let text: string
-    try {
-      text = new TextDecoder('utf-8', { fatal: true }).decode(buffer)
-    } catch {
+    const text = decodeUtf8Strict(loaded.buffer)
+    if (text === null) {
       return this.failLoad({ code: 'policy.invalid_encoding', message: 'Policy file is not valid UTF-8' }, source, at)
     }
     const parsed = this.parseAndValidate(text)

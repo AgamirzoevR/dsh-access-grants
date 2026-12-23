@@ -1,43 +1,206 @@
 # dsh-access-grants
 
-Fine-grained, verifiable tool access grants for DeepSeek Harness (DSH) sessions.
-Тонкогранулярные проверяемые права доступа к вызовам инструментов в сессиях DeepSeek Harness.
+Тонкогранулярные проверяемые права доступа к вызовам инструментов в сессиях DeepSeek Harness (DSH).
 
-**Stage 0 scaffold:** function-plugin host entry, Web UI header chip and Settings shell, owner-only Remote check, and a real-composition verifier against local DSH `0.3.0-rc.4`.
+[English version](README.en.md)
 
-**Stage 1 pure core (`src/core/`):** domain glossary, ADRs, strict JSON policy v1 validator, safe path/glob matcher, grant model/lifecycle (TTL, uses, revocation, subagent lineage/forks), policy evaluator with session profiles/tightenings and fail-closed `Decision` results. No Node/DSH imports in `core/` (enforced by `npm run check:core`).
+Плагин добавляет два управляемых владельцем уровня:
 
-**Stage 2 host runtime (`src/host/`, `src/compat/`):** Schemastery plugin config (`tenantId`, external policy path, data dir, limits/flags); policy file manager with strict validation, workspace/symlink checks, atomic save, manual and polling reload, fail-closed initial load and last-valid preservation on reload errors; per-tenant atomic JSON state store with grants/settings, corruption fail-closed, expiry cleanup; tool capability extraction; `tools/pre-execute`, blocking `userQuestions` approval with EN/RU grant options and headless fail-closed grace, synchronous monotonic `tools.guard` with atomic `consumeGrantUse`; owner-only `accessGrants` Remote (`snapshot`, policy validate/save/reload, grant issue/revoke/revoke-all, session settings, audit); redacting append-only JSONL audit.
+1. **Политика тенанта** — строгий JSON-файл с правилами `allow` / `ask` / `deny`, селекторами (инструмент, эффект, нормализованные пути, роль агента), рамками грантов и профилями сессий. Редактируется в Settings → «Права доступа» только владельцем.
+2. **Права сессии** — временные или ограниченные по числу использований гранты, которые владелец выдаёт в карточке подтверждения (`один раз`, TTL из правила или до конца сессии), видит и отзывает в панели «Права» в шапке сессии.
 
-**Stage 3 Web UI (`src/client/`, `src/shared/`):** EN/RU browser surfaces in real DSH `0.3.0-rc.4`: session header chip «Права: N» / «Access: N» with body-portalled panel (active grants, revoke one/all, session profile/tightenings, link to Settings, states empty/active/expiring-soon); Settings → Access grants page with strict JSON policy editor (server-side validate/save/reload, localized field issues, dirty banner and `beforeunload`, last-valid preservation), session profiles, grants table and audit log; dedicated approval card shadowing only plugin-marked `userQuestions` questions (`accessGrantsApproval` metadata) with safe default “Allow once”, grant TTL choices, deny and cancel (`APPROVAL_ABORTED`), falling back to DSH's generic card for every other question; owner-only Remote contribution covering all 11 host methods; switching DSH UI language EN/RU updates every plugin surface. The built-in `conversation.input.permission` («Запись в рабочей области» / “Workspace Write”) is not replaced or modified. Compatibility hardening and `0.2.2-rc.1` e2e remain for Stage 4.
+Итоговое право — это пересечение политики и прав сессии: пользователь может сузить политику, но не обойти `deny`. Плагин не имеет сторонних runtime-зависимостей, не использует сеть и телеметрию, не исполняет код из политик и не заменяет штатный переключатель DSH «Запись в рабочей области» (`conversation.input.permission`).
 
-## Development
+## Возможности
 
-Requirements: Node 24+ and npm. Runtime dependencies are empty; the only devDependencies are `typescript`, `esbuild`, `@types/node`, `@types/react`, and `@types/react-dom`.
+- **Header chip**: «Права: N» / «Access: N» в `conversation.session.header.actions`; состояния «нет грантов / есть активные / скоро истекают / ошибка»; панель порталится в `document.body` и не обрезается композером.
+- **Панель сессии**: активные гранты (правило, capability, пути, область, TTL, срок, остаток использований, источник, кто и когда выдал), отзыв одного гранта, «Отозвать все», выбор профиля сессии и ужесточений правил (только строже политики), переход в Settings.
+- **Карточка подтверждения**: «Запретить / Разрешить один раз / TTL из правила / до конца сессии»; безопасный вариант по умолчанию — «Разрешить один раз»; EN/RU; чужие и неразмеченные вопросы уходят в штатную карточку DSH.
+- **Settings → «Права доступа»**: редактор JSON-политики с серверной валидацией и ошибками по путям полей, сохранение только в сконфигурированный путь, Reload с сохранением последней валидной политики при ошибке, таблица профилей, таблица грантов сессии с отзывом и просмотр журнала аудита.
+- **Хост-рантайм**: `tools/pre-execute` возвращает `allow` / `deny` / блокирующий `userQuestions.ask` для `ask`; `ctx.tools.guard` синхронно перепроверяет политику, идентичность и грант и атомарно списывает использование. `deny` жёсткий, грант заменяет только `ask` и переоценивается по текущей политике.
+- **Субагенты и resume**: `origin === 'subagent'` + цепочка `parentSession`; наследование только при `grant.subagents: true` и не шире родителя; форки/`side`/`rewind` — чистый лист; гранты переживают перезапуск и `resume`.
+- **Fail closed**: неизвестная идентичность, отсутствующая/битая политика, повреждённое хранилище, ошибка аудита, отсутствие answerer'а, отмена/таймаут подтверждения и истёкший/отозванный/исчерпанный грант ведут к `deny`.
+- **Owner-only Remote**: namespace `accessGrants` (11 методов) доступен только владельцу через gateway и дополнительную проверку `principalOf`; модель и инструменты не могут создавать гранты, менять политику или читать аудит.
+- **EN/RU**: язык интерфейса следует активной локали DSH и переключается без перезапуска; машинные коды и ключи JSON остаются английскими.
+
+## Установка в личный DSH
+
+Требования: DSH `0.2.2-rc.1` — `0.3.x` (проверено на локальной `0.3.0-rc.4`), Node.js 24+ для сборки. Пакеты DSH не устанавливаются в проект — используются peer-зависимости оболочки DSH.
+
+1. Соберите плагин из checkout:
+
+   ```sh
+   npm ci
+   npm run build
+   ```
+
+   Runtime-зависимостей нет; `devDependencies` (`typescript`, `esbuild`, `@types/*`) нужны только для сборки и тестов. После сборки появляется `lib/index.js` (host) и `lib/client.js` (browser bundle).
+
+2. Подключите пакет к своему профилю DSH (каталог `$DSH_HOME/profiles/<name>`, по умолчанию `$DSH_HOME` = `~/.dsh`, в Windows `C:\Users\<user>\.dsh`). Например, через менеджер плагинов DSH:
+
+   ```sh
+   dsh plugin --profile personal add C:/path/to/dsh-access-grants
+   ```
+
+   Пакет не объявляет `dsh.bundle`, поэтому команда добавляет его как зависимость профиля, но не активирует строку конфигурации автоматически. В профиле должна быть ссылка/копия пакета в `node_modules/dsh-access-grants` и запись в `package.json` (`"dsh-access-grants": "file:..."` или `link:...`), как это делает `dsh plugin`. Если вы подключаете пакет вручную, скопируйте или слинкуйте каталог в `profiles/<name>/node_modules/dsh-access-grants`.
+
+3. Добавьте строку плагина в `$DSH_HOME/profiles/<name>/cordis.patch.yml` и создайте файл политики вне рабочих областей (например, `~/.dsh/policies/acme.json`):
+
+   ```yaml
+   - insert:
+       - id: access-grants
+         name: dsh-access-grants
+         config:
+           tenantId: acme
+           policyPath: C:/Users/me/.dsh/policies/acme.json
+           dataDir: C:/Users/me/.dsh/permission-grants/acme
+           locale: ru
+           autoReloadPolicy: true
+           policyReloadIntervalMs: 2000
+           allowPolicyEdit: true
+           workspaceRoots:
+             - C:/Users/me/projects
+           askGraceMs: 500
+           expirySweepIntervalMs: 60000
+   ```
+
+   `policyPath` должен быть абсолютным путём вне рабочих каталогов; `dataDir` по умолчанию — `<DSH_HOME>/permission-grants/<tenantId>`. Если файл политики ещё не создан или некорректен, плагин загружается в режиме fail closed: все вызовы инструментов отклоняются, а ошибка видна в Settings/аудите — вставьте корректную политику и сохраните её (или перезагрузите файл).
+
+4. Проверьте композицию и запустите DSH:
+
+   ```sh
+   dsh --profile personal --dump-config
+   dsh --profile personal
+   ```
+
+   В Settings → «Права доступа» (Settings → Access grants) должен появиться редактор политики; в шапке сессии — кнопка «Права: 0». Штатный переключатель «Запись в рабочей области» остаётся отдельным элементом.
+
+## Конфигурация плагина
+
+| Поле | Тип | По умолчанию | Описание |
+|---|---|---|---|
+| `tenantId` | string, обязательно | — | Идентификатор тенанта; должен совпадать с `tenantId` в политике |
+| `policyPath` | string, абсолютный, обязательно | — | Путь к JSON-политике вне workspace; запись только в этот путь |
+| `dataDir` | string, абсолютный | `<DSH_HOME>/permission-grants/<tenantId>` | Каталог состояния и аудита; не должен находиться внутри workspace |
+| `locale` | `"en"` \| `"ru"` | `"en"` | Язык серверных approval-подписей, метаданных и ошибок хоста |
+| `autoReloadPolicy` | boolean | `true` | Опрашивать файл политики и перезагружать его |
+| `policyReloadIntervalMs` | integer 100…3 600 000 | `2000` | Интервал опроса политики |
+| `allowPolicyEdit` | boolean | `true` | Разрешить владельцу сохранять политику через Remote/UI |
+| `workspaceRoots` | string[], абсолютные пути | `[]` | Дополнительные рабочие корни, где запрещены политика и состояние |
+| `askGraceMs` | integer 0…60 000 | `500` | Ожидание ответа без живого owner-клиента; `0` — немедленный отказ для `ask` |
+| `expirySweepIntervalMs` | integer 100…3 600 000 | `60000` | Период очистки истёкших/исчерпанных грантов |
+
+Неизвестные поля и неверные типы отклоняются при загрузке плагина.
+
+## Пример политики
+
+```json
+{
+  "version": 1,
+  "tenantId": "acme",
+  "defaultAction": "deny",
+  "rules": [
+    {
+      "id": "read-src",
+      "match": { "tools": ["read", "glob", "grep"], "paths": ["src/**", "tests/**"] },
+      "action": "allow"
+    },
+    {
+      "id": "secrets-deny",
+      "match": { "paths": ["**/.env", "**/.ssh/**", "**/*.key"] },
+      "action": "deny"
+    },
+    {
+      "id": "edit-ask",
+      "match": { "tools": ["edit", "write"], "paths": ["src/**"] },
+      "action": "ask",
+      "grant": {
+        "ttl": ["15m", "1h", "session"],
+        "maxTtl": "8h",
+        "maxUses": 50,
+        "subagents": true,
+        "agents": ["main"],
+        "scopes": ["call", "rule"]
+      }
+    },
+    {
+      "id": "shell-ask",
+      "match": { "tools": ["bash"], "effects": ["execute"] },
+      "action": "ask",
+      "grant": { "ttl": ["15m"], "maxTtl": "1h", "maxUses": 10, "subagents": false, "agents": ["main"] }
+    },
+    {
+      "id": "mcp-explicit",
+      "match": { "tools": ["mcp.echo"] },
+      "action": "allow"
+    }
+  ],
+  "sessionProfiles": [
+    {
+      "id": "strict",
+      "title": { "en": "Strict", "ru": "Строгий" },
+      "defaultAction": "deny",
+      "rules": [{ "ruleId": "read-src", "action": "ask" }]
+    }
+  ]
+}
+```
+
+Ключевые правила семантики (подробно — `docs/adr/0002`–`0004`):
+
+- Приоритет действий: `deny` > `ask` > `allow` > `defaultAction` (`deny` по умолчанию). Порядок правил в файле не влияет на результат.
+- Правила с `paths` проверяются по каждому пути вызова отдельно; хотя бы один непокрытый путь даёт `defaultAction`.
+- Неизвестный инструмент имеет эффект `unknown` и требует явного правила по имени инструмента; `defaultAction` к нему не применяется (fail closed).
+- Грант заменяет только `ask`-правило с `grant`-блоком; `deny` не обходится ни грантом, ни настройками сессии. `ttl`, `maxTtl`, `maxUses`, `scopes`, `subagents`, `agents` гранта не могут превышать рамки текущего правила.
+- Профили сессий и `tightenings` только ужесточают действия (`allow → ask → deny`); ослабление отклоняет весь документ/настройки.
+- Политика — только строгий JSON через `JSON.parse`, без YAML, комментариев и исполняемых выражений; лимиты размера и количества элементов описаны в `docs/adr/0003`.
+
+## Сценарии работы
+
+1. **Базовое чтение**: `read src/app.ts` по `allow`-правилу проходит без подтверждений; в панели нет грантов.
+2. **Ask + грант**: `edit src/app.ts` показывает карточку; выбор «15 минут» создаёт грант, вызов проходит, в шапке «Права: 1»; повторный вызов в пределах TTL и лимита использований проходит без карточки; после истечения TTL или исчерпания снова карточка/отказ; отзыв в панели действует со следующего вызова.
+3. **Жёсткий запрет**: `read .env` по `deny`-правилу отклоняется; выдать грант или ослабить правило в сессии нельзя.
+4. **Субагенты**: родительский грант с `subagents: true` наследуется субагентом в пределах снимка и лимита использований; субагент не может запросить карточку сам (`DELEGATED_CALLER`); отзыв действует на следующий вызов без перезапуска.
+5. **Resume/restart и форк**: после перезапуска DSH и открытия той же сессии активный грант сохраняется с остатком TTL/использований; обычный форк, `side` и `rewind` гранты не наследуют.
+6. **Валидация политики**: ошибка JSON показывает путь поля и причину (EN/RU), старая валидная политика продолжает действовать; битый файл при старте даёт fail closed и ошибку в UI/аудите.
+7. **Headless**: без Web UI работают `allow`-правила и предвыданные администратором гранты; интерактивный `ask` без гранта отклоняется (с `askGraceMs` — не дольше заданной задержки).
+8. **Безопасность**: не-owner не имеет доступа к управляющим Remote-методам; агент не может менять политику/гранты; запись политики вне настроенного пути отклоняется.
+9. **EN/RU**: смена языка DSH обновляет chip, панель, Settings, редактор и карточку подтверждения; машинные коды остаются английскими.
+10. **Совместимость**: smoke-сценарий проходит на `0.3.0-rc.4`; статус `0.2.2-rc.1` — в [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
+
+## Хранилище, аудит и безопасность
+
+- Состояние: `<dataDir>/state.json` — строгий версионированный JSON с грантами и настройками сессий; атомарная запись через временный файл + `fsync` + `rename`, права `0600` (файл) и `0700` (каталог) там, где ОС поддерживает POSIX-права; повреждённый/чужой/слишком большой файл переводит хранилище в fail closed.
+- Аудит: `<dataDir>/audit.jsonl` — append-only JSONL с решениями, подтверждениями, выдачей/использованием/отзывом/истечением грантов, загрузкой/ошибками политики, настройками и ошибками хранилища; секретные ключи рекурсивно редактируются (`[REDACTED]`), длинные строки ограничиваются. Ошибка записи аудита превращает `allow` в `deny`; подробности — [`docs/AUDIT.md`](docs/AUDIT.md).
+- Файлы политики/состояния запрещены внутри рабочей области (лексическая и realpath-проверка, symlink-защита); чтение host-файлов не следует по символическим ссылкам (`O_NOFOLLOW`, где поддерживается).
+- Политика не исполняется: только `JSON.parse` и строгая схема. В `src/` запрещены сеть, `fetch`, WebSocket, телеметрия, `child_process`, `eval`, `new Function`, динамические `import()`/`require()` и нативные модули — это проверяют гейты `check:banned-apis`, `check:zero-deps`, `check:client-bundle`.
+- Границы защиты и известные ограничения честно перечислены в [`docs/SECURITY.md`](docs/SECURITY.md): проверка на `tools/pre-execute`/`guard` имеет TOCTOU-окно, `shell`/`run_code` непрозрачны, плагин не заменяет ОС-песочницу и не ограничивает сеть, `session`-грант живёт до отзыва/исчерпания/очистки (в DSH нет отдельного события конца сессии), DOM-мост перехода в Settings зависит от разметки DSH и мягко деградирует.
+
+## Совместимость версий
+
+- **DSH `0.3.0-rc.4`**: локальный e2e (`npm run verify:dsh`, реальная композиция; `npm run ui:harness` + браузерные сценарии, включая повторный прогон Этапа 4 после compat-адаптеров) — проверено.
+- **DSH `0.2.2-rc.1`**: пакеты не скачивались и не устанавливались; совместимость подтверждена чтением исходников тега `dsh-v0.2.2-rc.1` и контрактными тестами `src/compat/` для обеих версий; реальный e2e на `0.2.2-rc.1` не проводился. Матрица, детали и ограничения — [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
+
+## Разработка и проверки
 
 ```sh
-npm install
-npm run check          # typecheck + tests + build + zero-deps, banned-apis and core-autonomy checks
-npm run verify:dsh     # real DSH 0.3.0-rc.4 host composition check (run build first; set DSH_CLI if needed)
-npm run ui:harness     # real DSH 0.3.0-rc.4 Web UI harness for manual browser e2e (run build first)
+npm run check              # typecheck + test + build + zero-deps + banned-apis + core + locale + client-bundle
+npm run verify:dsh         # реальная композиция DSH 0.3.0-rc.4 (сначала npm run build; DSH_CLI переопределяет путь)
+npm run ui:harness         # изолированный профиль DSH 0.3.0-rc.4 с Web UI и ui-driver для ручного/e2e браузера
+npm run typecheck          # только TypeScript
+npm test                   # node --test test/*.test.mjs
+npm run build              # tsc declarations + esbuild host/client
+npm run clean              # удалить lib/
 ```
 
-`npm run ui:harness` writes an isolated profile under the temp directory and prints/writes `current.json` with the authenticated Web UI URL (`?token=...`), policy/data/workspace paths, and the driver command/report files (`test/fixtures/ui-driver.mjs`). UI e2e scenarios are covered in `docs/PROGRESS.md`; see `docs/adr/0006-web-ui-and-approval-card.md` for the approval card, Remote contribution and Settings transition design.
+`npm run ui:harness` пишет `current.json` с URL Web UI (`?token=...`), путями policy/data/workspace и путями драйвера (`controller-create`, `append-turn`, `call`, `remote`).
 
-Plugin configuration example (in the profile's `cordis.patch.yml`, row `access-grants`):
+Материалы для проверки СБ:
 
-```yaml
-config:
-  tenantId: acme
-  policyPath: C:/Users/me/.dsh/policies/acme.json   # absolute, outside workspaces
-  dataDir: C:/Users/me/.dsh/permission-grants/acme  # optional, defaults under DSH_HOME
-  locale: en                                        # en | ru
-  autoReloadPolicy: true
-  policyReloadIntervalMs: 2000
-  allowPolicyEdit: true
-  workspaceRoots: []                                # additional workspace roots
-  askGraceMs: 500                                   # headless no-owner-client fail-closed bound
-  expirySweepIntervalMs: 60000
-```
+- [`docs/SECURITY.md`](docs/SECURITY.md) — модель угроз, границы, что плагин не защищает;
+- [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) — матрица версий DSH и ограничения;
+- [`docs/AUDIT.md`](docs/AUDIT.md) — формат и коды журнала аудита;
+- [`docs/SBOM.md`](docs/SBOM.md) и [`docs/sbom.cdx.json`](docs/sbom.cdx.json) — перечень файлов/зависимостей и SBOM без сторонних runtime-пакетов;
+- [`AGENTS.md`](AGENTS.md) — правила и команды для агентов; [`docs/adr/`](docs/adr/) — архитектурные решения; [`docs/GLOSSARY.md`](docs/GLOSSARY.md) — доменный словарь; [`docs/SPIKE.md`](docs/SPIKE.md) — проверенные контракты DSH.
 
-Project rules and commands for agents: [`AGENTS.md`](AGENTS.md). Specification (local working document): `docs/SPEC.md`; domain glossary: `docs/GLOSSARY.md`; DSH contracts and spike results: `docs/SPIKE.md`; decisions: `docs/adr/` (`0001` build/plugin shape, `0002` decision semantics, `0003` policy schema v1, `0004` grant model, `0005` host runtime/storage/approval/audit, `0006` Web UI/approval card/Remote contribution/Settings transition).
+Лицензия: MIT (см. `package.json`).

@@ -6,10 +6,20 @@
  * host process keeps running. Secret-looking keys are redacted recursively.
  */
 
-import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readFileSync, statSync } from 'node:fs'
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+} from 'node:fs'
 import path from 'node:path'
 import type { LoggerLike } from '../dsh-types.ts'
 import { writeAllSync } from './atomic-file.ts'
+import { decodeUtf8Strict, readRegularFileSync } from './file-safety.ts'
+import { errorCodeOf } from './validation.ts'
 
 const SECRET_KEY_PATTERN = /(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|credential|private[_-]?key)/i
 const MAX_STRING_LENGTH = 2000
@@ -27,6 +37,34 @@ export type AuditAppendResult = { readonly ok: true } | { readonly ok: false; re
 export type AuditReadResult =
   | { readonly ok: true; readonly entries: readonly unknown[] }
   | { readonly ok: false; readonly error: string }
+
+function ensureAuditDirectory(directory: string): string | null {
+  try {
+    const info = lstatSync(directory)
+    if (info.isSymbolicLink() || !info.isDirectory()) {
+      return 'audit directory must be a regular directory, not a symlink'
+    }
+  } catch (error: unknown) {
+    if (errorCodeOf(error) !== 'ENOENT') {
+      return `unable to inspect audit directory: ${error instanceof Error ? error.message : String(error)}`
+    }
+    try {
+      mkdirSync(directory, { recursive: true, mode: 0o700 })
+      const created = lstatSync(directory)
+      if (created.isSymbolicLink() || !created.isDirectory()) {
+        return 'audit directory must be a regular directory, not a symlink'
+      }
+    } catch (createError: unknown) {
+      return `unable to create audit directory: ${createError instanceof Error ? createError.message : String(createError)}`
+    }
+  }
+  try {
+    chmodSync(directory, 0o700)
+  } catch {
+    // Best effort on platforms without POSIX mode bits.
+  }
+  return null
+}
 
 function redactValue(value: unknown, depth: number): unknown {
   if (depth > MAX_DEPTH) return '[TRUNCATED]'
@@ -85,20 +123,35 @@ export class AuditLog {
       if (typeof line !== 'string' || line.includes('\n')) {
         return this.fail('access-grants audit: event is not serializable as one JSON line')
       }
+      const directory = path.dirname(this.filePath)
+      const directoryError = ensureAuditDirectory(directory)
+      if (directoryError !== null) {
+        return this.fail(`access-grants audit: ${directoryError}`)
+      }
       try {
         const existing = lstatSync(this.filePath)
         if (existing.isSymbolicLink() || !existing.isFile()) {
           return this.fail('access-grants audit: log path must be a regular file, not a symlink or directory')
         }
       } catch (error: unknown) {
-        const code = typeof error === 'object' && error !== null && 'code' in error
-          ? String((error as { code: unknown }).code)
-          : ''
-        if (code !== 'ENOENT') throw error
+        if (errorCodeOf(error) !== 'ENOENT') throw error
       }
-      mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 })
-      const fd = openSync(this.filePath, 'a', 0o600)
+      const noFollow = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0
+      const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | noFollow
+      let fd: number
       try {
+        fd = openSync(this.filePath, flags, 0o600)
+      } catch (error: unknown) {
+        if (errorCodeOf(error) === 'ELOOP') {
+          return this.fail('access-grants audit: log path must be a regular file, not a symlink or directory')
+        }
+        throw error
+      }
+      try {
+        const info = fstatSync(fd)
+        if (!info.isFile()) {
+          return this.fail('access-grants audit: log path must be a regular file, not a symlink or directory')
+        }
         writeAllSync(fd, `${line}\n`)
       } finally {
         closeSync(fd)
@@ -122,19 +175,36 @@ export class AuditLog {
       return { ok: false, error: 'access-grants audit: limit must be an integer from 1 to 500' }
     }
     try {
-      let info
+      const directory = path.dirname(this.filePath)
       try {
-        info = statSync(this.filePath)
+        const directoryInfo = lstatSync(directory)
+        if (directoryInfo.isSymbolicLink() || !directoryInfo.isDirectory()) {
+          return { ok: false, error: 'access-grants audit: directory must be a regular directory, not a symlink' }
+        }
       } catch (error: unknown) {
-        const code = typeof error === 'object' && error !== null && 'code' in error
-          ? String((error as { code: unknown }).code)
-          : ''
-        if (code === 'ENOENT') return { ok: true, entries: [] }
-        throw error
+        if (errorCodeOf(error) !== 'ENOENT') {
+          return { ok: false, error: `access-grants audit: unable to inspect directory: ${error instanceof Error ? error.message : String(error)}` }
+        }
+        return { ok: true, entries: [] }
       }
-      if (!info.isFile()) return { ok: false, error: 'access-grants audit: log path is not a regular file' }
-      if (info.size > MAX_AUDIT_BYTES) return { ok: false, error: 'access-grants audit: log file is too large' }
-      const text = readFileSync(this.filePath, 'utf8')
+      const loaded = readRegularFileSync(this.filePath, MAX_AUDIT_BYTES)
+      if (!loaded.ok) {
+        if (loaded.code === 'not_found') return { ok: true, entries: [] }
+        if (loaded.code === 'symlink') {
+          return { ok: false, error: 'access-grants audit: log path must not be a symlink' }
+        }
+        if (loaded.code === 'not_file') {
+          return { ok: false, error: 'access-grants audit: log path is not a regular file' }
+        }
+        if (loaded.code === 'too_large') {
+          return { ok: false, error: 'access-grants audit: log file is too large' }
+        }
+        return { ok: false, error: `access-grants audit: read failed: ${loaded.message}` }
+      }
+      const text = decodeUtf8Strict(loaded.buffer)
+      if (text === null) {
+        return { ok: false, error: 'access-grants audit: log file is not valid UTF-8' }
+      }
       const lines = text.split('\n').filter(line => line.length > 0)
       const parsed: unknown[] = []
       for (const line of lines) {

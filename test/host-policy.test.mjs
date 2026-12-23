@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
 import {
-  mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync,
+  mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, statSync,
 } from 'node:fs';
 import { PolicyManager, hashPolicy, canonicalizePolicy, isPathInsideAnyRoot } from '../src/host/policy-manager.ts';
 
@@ -284,6 +284,159 @@ test('PolicyManager reports invalid UTF-8 and oversized files without throwing',
     writeFileSync(policyPath, ' '.repeat(262144 * 4 + 1), 'utf8');
     assert.equal(manager.reload().ok, false);
     assert.equal(manager.getState().error.code, 'policy.too_large');
+
+    // A file under the byte cap can still exceed the policy text limit.
+    writeFileSync(policyPath, ' '.repeat(262145), 'utf8');
+    assert.equal(manager.reload().ok, false);
+    assert.equal(manager.getState().error.code, 'policy.too_large');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('PolicyManager rejects hostile policy documents and keeps the last valid policy', () => {
+  const root = tempRoot();
+  try {
+    const { manager, policyPath } = managerFor(root);
+    writePolicy(path.dirname(policyPath), 'policy.json', policyObject());
+    assert.equal(manager.loadInitial().ok, true);
+    const oldHash = manager.getState().hash;
+    const oldPolicy = manager.getState().policy;
+
+    const tooManyRules = Array.from({ length: 257 }, (_, index) => ({
+      id: `r${index}`,
+      match: { tools: ['read'] },
+      action: 'allow',
+    }));
+    writePolicy(path.dirname(policyPath), 'policy.json', policyObject({ rules: tooManyRules }));
+    assert.equal(manager.reload().ok, false);
+    assert.equal(manager.getState().policy, oldPolicy);
+    assert.equal(manager.getState().hash, oldHash);
+    assert.ok(manager.getState().error.issues.length > 0);
+
+    writeFileSync(policyPath, '['.repeat(5000) + ']'.repeat(5000), 'utf8');
+    assert.equal(manager.reload().ok, false);
+    assert.equal(manager.getState().policy, oldPolicy);
+
+    writeFileSync(
+      policyPath,
+      '{"version":1,"tenantId":"acme","rules":[],"__proto__":{"polluted":true}}\n',
+      'utf8',
+    );
+    assert.equal(manager.reload().ok, false);
+    assert.equal(manager.getState().error.code, 'policy.unknown_field');
+    assert.equal(manager.getState().policy, oldPolicy);
+    assert.equal(Object.prototype.polluted, undefined);
+
+    writeFileSync(policyPath, JSON.stringify(policyObject({ defaultAction: 'ask' })), 'utf8');
+    assert.equal(manager.reload().ok, true);
+    assert.equal(manager.getState().error, null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('PolicyManager save refuses symlink targets, non-file targets and missing parents', () => {
+  const root = tempRoot();
+  try {
+    const { manager, policyPath, policyDir } = managerFor(root);
+    writePolicy(policyDir, 'policy.json', policyObject());
+    assert.equal(manager.loadInitial().ok, true);
+
+    if (process.platform !== 'win32') {
+      const saved = manager.save(JSON.stringify(policyObject({ defaultAction: 'ask' }), null, 2));
+      assert.equal(saved.ok, true);
+      assert.equal(statSync(policyPath).mode & 0o777, 0o600);
+    }
+
+    // Missing parent directory fails before creating anything.
+    const missingRoot = tempRoot();
+    try {
+      const missing = managerFor(missingRoot);
+      writePolicy(missing.policyDir, 'policy.json', policyObject());
+      assert.equal(missing.manager.loadInitial().ok, true);
+      rmSync(missing.policyDir, { recursive: true, force: true });
+      const result = missing.manager.save(JSON.stringify(policyObject()));
+      assert.equal(result.ok, false);
+      assert.equal(missing.manager.getState().error.code, 'policy.parent_missing');
+    } finally {
+      rmSync(missingRoot, { recursive: true, force: true });
+    }
+
+    // A directory at the policy path is rejected for load and save.
+    const dirRoot = tempRoot();
+    try {
+      const dirCase = managerFor(dirRoot);
+      mkdirSync(dirCase.policyPath, { recursive: true });
+      assert.equal(dirCase.manager.loadInitial().ok, false);
+      assert.equal(dirCase.manager.getState().error.code, 'policy.path_invalid');
+      assert.equal(dirCase.manager.save(JSON.stringify(policyObject())).ok, false);
+      assert.equal(dirCase.manager.getState().error.code, 'policy.path_invalid');
+    } finally {
+      rmSync(dirRoot, { recursive: true, force: true });
+    }
+
+    // Symlink target must be rejected for save as well as read and never touched.
+    const symlinkRoot = tempRoot();
+    try {
+      const target = path.join(symlinkRoot, 'target.json');
+      const linkDir = path.join(symlinkRoot, 'policy');
+      mkdirSync(linkDir, { recursive: true });
+      writeFileSync(target, JSON.stringify(policyObject({ defaultAction: 'allow' })), 'utf8');
+      const link = path.join(linkDir, 'policy.json');
+      try {
+        symlinkSync(target, link, 'file');
+      } catch {
+        return;
+      }
+      const escape = new PolicyManager({
+        policyPath: link,
+        tenantId: 'acme',
+        workspaceRoots: [],
+        allowPolicyEdit: true,
+        autoReload: false,
+      });
+      assert.equal(escape.loadInitial().ok, false);
+      assert.equal(escape.getState().error.code, 'policy.symlink');
+      const saved = escape.save(JSON.stringify(policyObject()));
+      assert.equal(saved.ok, false);
+      assert.equal(escape.getState().error.code, 'policy.symlink');
+      assert.equal(JSON.parse(readFileSync(target, 'utf8')).defaultAction, 'allow');
+    } finally {
+      rmSync(symlinkRoot, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('PolicyManager rejects a symlinked policy directory that resolves into a workspace', () => {
+  const root = tempRoot();
+  try {
+    const workspace = path.join(root, 'workspace');
+    const outside = path.join(root, 'outside');
+    mkdirSync(workspace, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    writePolicy(workspace, 'policy.json', policyObject());
+    const linkDir = path.join(outside, 'policy-link');
+    try {
+      symlinkSync(workspace, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      return;
+    }
+    const manager = new PolicyManager({
+      policyPath: path.join(linkDir, 'policy.json'),
+      tenantId: 'acme',
+      workspaceRoots: [workspace],
+      allowPolicyEdit: true,
+      autoReload: false,
+    });
+    const loaded = manager.loadInitial();
+    assert.equal(loaded.ok, false);
+    assert.equal(manager.getState().error.code, 'policy.path_in_workspace');
+    const saved = manager.save(JSON.stringify(policyObject()));
+    assert.equal(saved.ok, false);
+    assert.equal(manager.getState().error.code, 'policy.path_in_workspace');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

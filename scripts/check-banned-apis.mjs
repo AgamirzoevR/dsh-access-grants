@@ -16,10 +16,16 @@ const BANNED_MODULE_BASES = new Set([
   'dns',
   'worker_threads',
   'child_process',
+  'cluster',
+  'inspector',
+  'module',
+  'repl',
+  'trace_events',
   'vm',
+  'wasi',
 ]);
 
-const CODE_RULES = [
+export const CODE_RULES = [
   {
     rule: 'network:fetch',
     regex: /\bfetch\s*\(/g,
@@ -46,6 +52,16 @@ const CODE_RULES = [
     message: 'navigator.sendBeacon is forbidden in extension source',
   },
   {
+    rule: 'network:WebTransport',
+    regex: /\bWebTransport\b/g,
+    message: 'WebTransport is forbidden in extension source',
+  },
+  {
+    rule: 'network:RTCPeerConnection',
+    regex: /\bRTCPeerConnection\b/g,
+    message: 'RTCPeerConnection is forbidden in extension source',
+  },
+  {
     rule: 'process:execSync',
     regex: /\b(?:execSync|spawnSync|execFileSync)\s*\(/g,
     message: 'synchronous child process execution is forbidden in extension source',
@@ -57,7 +73,7 @@ const CODE_RULES = [
   },
   {
     rule: 'dynamic-code:Function',
-    regex: /(?<![\w$.])Function\s*\(/g,
+    regex: /(?<![\w$])Function\s*\(/g,
     message: 'Function constructor is forbidden in extension source',
   },
   {
@@ -78,46 +94,116 @@ const CODE_RULES = [
 ];
 
 /**
- * Replace string/template literals and comments with spaces, preserving
- * newlines and offsets so line numbers stay accurate.
+ * Replace string/template literal text and comments with spaces while keeping
+ * template interpolation expressions visible to the banned-API scan. Newlines
+ * and offsets are preserved so line numbers stay accurate.
  * @param {string} source
  * @returns {string}
  */
 export function maskStringsAndComments(source) {
-  const code = stripComments(source);
-  let out = '';
+  const out = [];
   let i = 0;
-  const n = code.length;
+  const n = source.length;
+  const maskChar = (ch) => {
+    out.push(ch === '\n' ? '\n' : ' ');
+  };
 
-  while (i < n) {
-    const ch = code[i];
-    if (ch === "'" || ch === '"' || ch === '`') {
-      const quote = ch;
-      out += ' ';
-      i += 1;
-      while (i < n) {
-        const c = code[i];
-        if (c === '\\' && i + 1 < n) {
-          const escaped = code[i + 1];
-          out += escaped === '\n' ? ' \n' : '  ';
-          i += 2;
-          continue;
-        }
-        if (c === quote) {
-          out += ' ';
-          i += 1;
-          break;
-        }
-        out += c === '\n' ? '\n' : ' ';
-        i += 1;
-      }
-      continue;
-    }
-    out += ch;
+  function scanQuoted(quote) {
+    maskChar(source[i]);
     i += 1;
+    while (i < n) {
+      const ch = source[i];
+      if (ch === '\\' && i + 1 < n) {
+        maskChar(ch);
+        maskChar(source[i + 1]);
+        i += 2;
+        continue;
+      }
+      maskChar(ch);
+      i += 1;
+      if (ch === quote) return;
+    }
   }
 
-  return out;
+  function scanTemplate() {
+    maskChar(source[i]);
+    i += 1;
+    while (i < n) {
+      const ch = source[i];
+      if (ch === '\\' && i + 1 < n) {
+        maskChar(ch);
+        maskChar(source[i + 1]);
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        maskChar(ch);
+        i += 1;
+        return;
+      }
+      if (ch === '$' && source[i + 1] === '{') {
+        out.push(' ', ' ');
+        i += 2;
+        scanCode(true);
+        continue;
+      }
+      maskChar(ch);
+      i += 1;
+    }
+  }
+
+  function scanCode(stopAtBrace) {
+    let depth = 0;
+    while (i < n) {
+      const ch = source[i];
+      const next = source[i + 1];
+      if (stopAtBrace && ch === '}' && depth === 0) {
+        out.push('}');
+        i += 1;
+        return;
+      }
+      if (ch === '/' && next === '/') {
+        out.push('  ');
+        i += 2;
+        while (i < n && source[i] !== '\n') {
+          maskChar(source[i]);
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        out.push('  ');
+        i += 2;
+        while (i < n) {
+          if (source[i] === '*' && source[i + 1] === '/') {
+            out.push('  ');
+            i += 2;
+            break;
+          }
+          maskChar(source[i]);
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        scanQuoted(ch);
+        continue;
+      }
+      if (ch === '`') {
+        scanTemplate();
+        continue;
+      }
+      if (stopAtBrace) {
+        if (ch === '{') depth += 1;
+        else if (ch === '}' && depth > 0) depth -= 1;
+      }
+      out.push(ch);
+      i += 1;
+    }
+  }
+
+  scanCode(false);
+  return out.join('');
 }
 
 function bannedModule(specifier) {

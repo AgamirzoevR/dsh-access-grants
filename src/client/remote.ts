@@ -10,6 +10,7 @@
  */
 
 import type { ClientContext, RemoteResult } from '../dsh-types.ts'
+import { mountClientRemote } from '../compat/client.ts'
 
 export interface RemoteMethodSpec {
   readonly name: string
@@ -108,5 +109,5 @@ export function resolveRemote(ctx: ClientContext): AccessGrantsRemote {
 
 /** Mount the strict Remote contribution; returns the disposer. */
 export async function mountRemote(ctx: ClientContext): Promise<() => Promise<void>> {
-  return await ctx.remote.$mount(createRemoteContribution())
+  return await mountClientRemote(ctx.remote, createRemoteContribution())
 }
