@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { en, ru } from '../src/client/locales.ts';
 import {
+  actorLabel,
   approvalChoices,
   buildSessionSettingsUpdate,
   defaultApprovalChoice,
@@ -150,6 +151,7 @@ test('summarizeGrants counts active grants and expiring-soon ones by wall clock'
   assert.equal(summary.active.some(item => item.id === 'expired'), false);
   assert.equal(grantIsActiveAt(grants[0], now), true);
   assert.equal(grantIsActiveAt(grants[3], now), false);
+  assert.equal(grantIsActiveAt(grant({ issuedAt: now + 1 }), now), false);
   assert.equal(grantIsExpiringSoon(grants[0], now), true);
   assert.equal(grantIsExpiringSoon(grants[1], now), false);
   assert.equal(grantIsExpiringSoon(grants[6], now), true);
@@ -175,6 +177,9 @@ test('grant formatting helpers produce localized duration and remaining text', (
   assert.equal(formatRemaining(null, 10_000, enT), 'Until end of session');
   assert.match(formatDateTime(0, 'en'), /\d/);
   assert.match(formatDateTime(0, 'ru'), /\d/);
+  assert.equal(actorLabel('owner', enT), 'Owner');
+  assert.equal(actorLabel('owner', ruT), 'Владелец');
+  assert.equal(actorLabel('custom-actor', enT), 'custom-actor');
 });
 
 test('issues and host policy errors localize by code with server-message fallback', () => {

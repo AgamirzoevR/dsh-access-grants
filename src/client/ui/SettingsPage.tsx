@@ -19,6 +19,7 @@ import {
 } from '../store.ts'
 import {
   actionLabel,
+  actorLabel,
   auditDetailText,
   auditField,
   auditTypeLabel,
@@ -37,7 +38,7 @@ import {
   type PolicyView,
   type Translate,
 } from '../model.ts'
-import { Alert, IssueList } from './common.tsx'
+import { Alert, IssueList, useNow } from './common.tsx'
 
 const NOOP_SUBSCRIBE = (): (() => void) => () => {}
 const EMPTY_SESSION_STATE: SessionState = { snapshot: null, loading: false, error: null }
@@ -187,6 +188,7 @@ function PolicyEditor(props: {
   }
 
   const currentError = hostError ?? policyView?.error ?? null
+  const currentIssues = currentError === null ? [] : issues.length > 0 ? issues : (currentError.issues ?? [])
   const showNoPolicy = policyView !== null && policyView.policy === null && policyView.error === null
   return (
     <section className="ag-card" data-access-grants="policy-editor">
@@ -239,8 +241,10 @@ function PolicyEditor(props: {
       {loadError === null ? null : <Alert kind="error">{loadError}</Alert>}
       {currentError === null ? null : (
         <Alert kind="error">
-          <div>{localizePolicyError(currentError, t)}</div>
-          <IssueList issues={issues.length > 0 ? issues : (currentError.issues ?? [])} t={t} />
+          {currentIssues.length > 0
+            ? <div>{t('settings.policy.issues')}</div>
+            : <div>{localizePolicyError(currentError, t)}</div>}
+          <IssueList issues={currentIssues} t={t} />
         </Alert>
       )}
       {notice === null ? null : <Alert kind={notice.kind}>{notice.text}</Alert>}
@@ -339,7 +343,7 @@ function GrantsCard(props: {
   )
   const snapshot = state.snapshot
   const grants: readonly GrantView[] = snapshot?.grants ?? []
-  const now = Date.now()
+  const now = useNow(15_000)
 
   const revoke = async (grant: GrantView): Promise<void> => {
     if (selectedId === '') return
@@ -439,7 +443,7 @@ function GrantsCard(props: {
                     <td>{t('grant.remainingUses', { remaining: Math.max(0, grant.maxUses - grant.usesUsed), max: grant.maxUses })}</td>
                     <td>
                       <div>{sourceLabel(grant.source, t)}</div>
-                      <div className="ag-subtle">{t('grant.issuedBy', { actor: grant.issuedBy, time: formatDateTime(grant.issuedAt, locale) })}</div>
+                      <div className="ag-subtle">{t('grant.issuedBy', { actor: actorLabel(grant.issuedBy, t), time: formatDateTime(grant.issuedAt, locale) })}</div>
                     </td>
                     <td><span className={`ag-badge ag-badge--${statusClass}`}>{statusLabel(grant.status, t)}</span></td>
                     <td>
@@ -580,9 +584,6 @@ function SettingsPageView(props: SettingsPageProps & { readonly sessions: readon
         setText(source)
         setBaseline(source)
         setLoadError(null)
-        if (!snapshot.policy.ok && snapshot.policy.error !== null) {
-          setLoadError(null)
-        }
       } catch (error: unknown) {
         if (!cancelled) setLoadError(errorText(error, t))
       }

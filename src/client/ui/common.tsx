@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactElement, type ReactNode } from 'react'
 import type { ValidationIssue } from '../../core/index.ts'
-import { errorText, issueSummary, type Translate } from '../model.ts'
+import { errorText, localizeIssue, type Translate } from '../model.ts'
 
 /** Alert box with a semantic role. */
 export function Alert(props: {
@@ -30,7 +30,7 @@ export function IssueList(props: {
     <ul className="ag-issues" data-access-grants="issues">
       {props.issues.map((issue, index) => (
         <li key={`${issue.path}:${issue.code}:${String(index)}`}>
-          <span className="ag-code">{issue.path}</span>: {issueSummary(issue, props.t)}
+          <span className="ag-code">{issue.path}</span>: {localizeIssue(issue, props.t)}
         </li>
       ))}
     </ul>
@@ -46,11 +46,14 @@ export function outcomeErrorText(
 }
 
 /** Current client clock, refreshed on an interval for countdowns and expiring states. */
-export function useNow(intervalMs = 15_000): number {
+export function useNow(intervalMs = 5_000): number {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     const timer = setInterval(() => { setNow(Date.now()) }, intervalMs)
     return () => { clearInterval(timer) }
   }, [intervalMs])
-  return now
+  // A snapshot arriving right after a grant is issued must not be judged
+  // against a stale tick that predates `issuedAt`; read the wall clock on render
+  // as well, while the interval still drives countdown re-renders.
+  return Math.max(now, Date.now())
 }

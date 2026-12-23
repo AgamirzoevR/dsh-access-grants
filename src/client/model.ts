@@ -226,6 +226,11 @@ export function scopeLabel(scope: GrantScope, t: Translate): string {
   return localizedOr(`scope.${scope}`, scope, t)
 }
 
+/** Localize a grant/audit actor identifier (`owner`), keeping unknown actors readable. */
+export function actorLabel(actor: string, t: Translate): string {
+  return localizedOr(`actor.${actor}`, actor, t)
+}
+
 /** Localize an audit event type. */
 export function auditTypeLabel(type: string, t: Translate): string {
   return localizedOr(`audit.type.${type}`, type, t)

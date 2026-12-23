@@ -2,7 +2,6 @@
 
 import {
   useEffect,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -13,6 +12,7 @@ import { ACCESS_GRANTS_APPROVAL_ID, isApprovalMetadata } from '../../shared/appr
 import type { AccessGrantsClient } from '../store.ts'
 import {
   buildApprovalCardData,
+  effectLabel,
   errorText,
   formatTtl,
   type ApprovalQuestionLike,
@@ -82,10 +82,9 @@ function ApprovalFlow(props: {
 }): ReactElement | null {
   const { t, pending, client } = props
   const question = pending.questions?.[0]
-  const cardData = useMemo(
-    () => (question === undefined ? null : buildApprovalCardData(question, t)),
-    [question, t],
-  )
+  // Rebuild on every render: `t` is a stable function that reads the active
+  // locale, so memoizing on `t` would keep stale labels after a language switch.
+  const cardData = question === undefined ? null : buildApprovalCardData(question, t)
   const snapshot = useSyncExternalStore(pending.subscribe, pending.snapshot, pending.snapshot)
   const initialChoice = cardData?.choices.find(choice => choice.kind === cardData.defaultKind && choice.kind !== 'deny')
     ?? cardData?.choices.find(choice => choice.kind === 'once')
@@ -150,7 +149,7 @@ function ApprovalFlow(props: {
 
   const detailLines = [
     t('approval.rule', { rule: metadata.ruleId ?? t('approval.ruleDefault') }),
-    t('approval.effect', { effect: t(`effect.${metadata.effect}`) === `effect.${metadata.effect}` ? metadata.effect : t(`effect.${metadata.effect}`) }),
+    t('approval.effect', { effect: effectLabel(metadata.effect, t) }),
     metadata.paths.length === 0
       ? t('approval.noPaths')
       : t('approval.paths', { paths: metadata.paths.join(', ') }),

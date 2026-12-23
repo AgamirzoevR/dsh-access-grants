@@ -5,6 +5,7 @@ import type { Action, Policy, SessionSettings, ValidationIssue } from '../../cor
 import type { AccessGrantsClient, ActionOutcome, SessionState } from '../store.ts'
 import {
   actionLabel,
+  actorLabel,
   buildSessionSettingsUpdate,
   effectLabel,
   formatDateTime,
@@ -69,7 +70,7 @@ function GrantCard(props: {
         <span className="ag-meta-label">{t('grant.source')}</span>
         <span>
           {sourceLabel(grant.source, t)} ·{' '}
-          {t('grant.issuedBy', { actor: grant.issuedBy, time: formatDateTime(grant.issuedAt, locale) })}
+          {t('grant.issuedBy', { actor: actorLabel(grant.issuedBy, t), time: formatDateTime(grant.issuedAt, locale) })}
         </span>
       </div>
       <div className="ag-row">
@@ -95,19 +96,18 @@ function SessionSettingsEditor(props: {
   readonly settings: SessionSettings | null
   readonly locale: 'en' | 'ru'
   readonly t: Translate
-  readonly onChanged: () => void
+  readonly message: string | null
+  readonly onChanged: (outcome: 'saved' | 'cleared') => void
 }): ReactElement {
-  const { client, sessionId, policy, settings, locale, t, onChanged } = props
+  const { client, sessionId, policy, settings, locale, t, message, onChanged } = props
   const [draft, setDraft] = useState<SettingsDraft>(() => settingsDraftFrom(settings, policy))
   const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [issues, setIssues] = useState<readonly ValidationIssue[]>([])
 
   const save = async (next: SettingsDraft): Promise<void> => {
     setBusy(true)
     setError(null)
-    setMessage(null)
     setIssues([])
     try {
       const update = buildSessionSettingsUpdate(sessionId, next, policy)
@@ -117,8 +117,7 @@ function SessionSettingsEditor(props: {
         setIssues(Array.isArray(result.issues) ? result.issues as ValidationIssue[] : [])
         return
       }
-      setMessage(update.settings === null ? t('panel.settings.cleared') : t('panel.settings.saved'))
-      onChanged()
+      onChanged(update.settings === null ? 'cleared' : 'saved')
     } finally {
       setBusy(false)
     }
@@ -227,6 +226,7 @@ export function SessionPanel(props: SessionPanelProps): ReactElement {
   const [busyGrantId, setBusyGrantId] = useState<string | null>(null)
   const [revokingAll, setRevokingAll] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [settingsMessage, setSettingsMessage] = useState<string | null>(null)
 
   const summary = useMemo(
     () => summarizeGrants(snapshot?.grants ?? [], now),
@@ -350,7 +350,11 @@ export function SessionPanel(props: SessionPanelProps): ReactElement {
               settings={snapshot?.settings ?? null}
               locale={locale}
               t={t}
-              onChanged={() => { void client.refreshSession(sessionId) }}
+              message={settingsMessage}
+              onChanged={(outcome) => {
+                setSettingsMessage(outcome === 'cleared' ? t('panel.settings.cleared') : t('panel.settings.saved'))
+                void client.refreshSession(sessionId)
+              }}
             />
           </div>
         )
