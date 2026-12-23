@@ -1,0 +1,66 @@
+{
+  "name": "dsh-access-grants",
+  "version": "0.0.0",
+  "description": "Fine-grained, verifiable tool access grants for DeepSeek Harness (DSH) sessions.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "dsh": ">=0.2.2-rc.1 <0.4.0",
+    "node": ">=24"
+  },
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "types": "./lib/types/client/index.d.ts",
+      "default": "./lib/client.js"
+    },
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "files": [
+    "lib",
+    "locale",
+    "docs/adr",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4.2.1 <5.0.0",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.2.2-rc.1 <0.4.0",
+    "react": ">=18.2.0 <20.0.0"
+  },
+  "scripts": {
+    "clean": "node scripts/clean.mjs",
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test test/*.test.mjs",
+    "check:zero-deps": "node scripts/check-zero-deps.mjs",
+    "check:banned-apis": "node scripts/check-banned-apis.mjs",
+    "check:core": "node scripts/check-core-autonomy.mjs",
+    "check": "npm run typecheck && npm run test && npm run build && npm run check:zero-deps && npm run check:banned-apis && npm run check:core",
+    "verify:dsh": "node scripts/verify-dsh.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^6.0.3"
+  }
+}
