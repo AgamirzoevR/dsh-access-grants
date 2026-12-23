@@ -52,7 +52,8 @@
     "test": "node --test test/*.test.mjs",
     "check:zero-deps": "node scripts/check-zero-deps.mjs",
     "check:banned-apis": "node scripts/check-banned-apis.mjs",
-    "check": "npm run typecheck && npm run test && npm run build && npm run check:zero-deps && npm run check:banned-apis"
+    "check": "npm run typecheck && npm run test && npm run build && npm run check:zero-deps && npm run check:banned-apis",
+    "verify:dsh": "node scripts/verify-dsh.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
