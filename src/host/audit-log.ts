@@ -6,9 +6,10 @@
  * host process keeps running. Secret-looking keys are redacted recursively.
  */
 
-import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, statSync, writeSync } from 'node:fs'
+import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import type { LoggerLike } from '../dsh-types.ts'
+import { writeAllSync } from './atomic-file.ts'
 
 const SECRET_KEY_PATTERN = /(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|credential|private[_-]?key)/i
 const MAX_STRING_LENGTH = 2000
@@ -77,16 +78,28 @@ export class AuditLog {
         return this.fail('access-grants audit: event must be an object')
       }
       const rawAt = event.at
-      const at = typeof rawAt === 'number' && Number.isFinite(rawAt) ? rawAt : this.now()
+      const candidateAt = typeof rawAt === 'number' && Number.isFinite(rawAt) && rawAt >= 0 ? rawAt : this.now()
+      const at = typeof candidateAt === 'number' && Number.isFinite(candidateAt) && candidateAt >= 0 ? candidateAt : 0
       const redacted = redactValue({ ...event, at }, 0)
       const line = JSON.stringify(redacted)
       if (typeof line !== 'string' || line.includes('\n')) {
         return this.fail('access-grants audit: event is not serializable as one JSON line')
       }
+      try {
+        const existing = lstatSync(this.filePath)
+        if (existing.isSymbolicLink() || !existing.isFile()) {
+          return this.fail('access-grants audit: log path must be a regular file, not a symlink or directory')
+        }
+      } catch (error: unknown) {
+        const code = typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code: unknown }).code)
+          : ''
+        if (code !== 'ENOENT') throw error
+      }
       mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 })
       const fd = openSync(this.filePath, 'a', 0o600)
       try {
-        writeSync(fd, `${line}\n`, undefined, 'utf8')
+        writeAllSync(fd, `${line}\n`)
       } finally {
         closeSync(fd)
       }

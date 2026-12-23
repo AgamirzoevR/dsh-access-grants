@@ -12,14 +12,9 @@ import type { HostContext } from '../dsh-types.ts'
 import type { PolicyHostError, PolicyLoadResult, PolicySaveResult } from './policy-manager.ts'
 import type { Grant } from '../core/index.ts'
 import type { Runtime, RuntimeResult, RuntimeSnapshot } from './runtime.ts'
+import { isPlainRecord, isValidSessionId } from './validation.ts'
 
 const PLUGIN_ID = 'dsh-access-grants' as const
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const proto = Object.getPrototypeOf(value) as unknown
-  return proto === Object.prototype || proto === null
-}
 
 function invalidArguments(message: string): { readonly ok: false; readonly code: 'invalid_arguments'; readonly message: string } {
   return { ok: false, code: 'invalid_arguments', message }
@@ -64,8 +59,8 @@ export class AccessGrantsService extends TypertRemoteService {
     const parsed = parseRequest(request, ['sessionId'])
     if (!parsed.ok) return parsed
     const sessionId = parsed.request.sessionId
-    if (sessionId !== undefined && (typeof sessionId !== 'string' || sessionId.length === 0)) {
-      return invalidArguments('sessionId must be a non-empty string')
+    if (sessionId !== undefined && !isValidSessionId(sessionId)) {
+      return invalidArguments('sessionId must be a valid session identifier')
     }
     return this.runtime.snapshot(sessionId)
   }

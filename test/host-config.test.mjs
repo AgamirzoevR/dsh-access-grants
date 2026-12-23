@@ -52,6 +52,14 @@ test('resolveHostConfig validates limits, flags and unknown fields', () => {
   assert.throws(() => resolveHostConfig(baseInput({ extra: true })), /unknown/i);
 });
 
+test('resolveHostConfig resolves a relative DSH_HOME against the environment cwd', () => {
+  const config = resolveHostConfig(baseInput(), {
+    cwd: root,
+    dshHome: '.custom-dsh',
+  });
+  assert.equal(config.dataDir, path.join(root, '.custom-dsh', 'permission-grants', 'acme'));
+});
+
 test('resolveHostConfig normalizes workspace roots and accepts explicit options', () => {
   const workspace = path.join(root, 'workspace');
   const config = resolveHostConfig(baseInput({

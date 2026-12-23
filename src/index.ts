@@ -21,7 +21,7 @@ import type {
 import { guardDenialString, hasLiveOwnerClient } from './compat/dsh.ts'
 import { resolveHostConfig } from './host/config.ts'
 import { AuditLog } from './host/audit-log.ts'
-import { PolicyManager } from './host/policy-manager.ts'
+import { PolicyManager, isPathInsideAnyRoot } from './host/policy-manager.ts'
 import { TenantStore } from './host/tenant-store.ts'
 import { Runtime, auditPolicyEvent } from './host/runtime.ts'
 import { AccessGrantsService } from './host/remote.ts'
@@ -58,6 +58,10 @@ function sessionArg(args: readonly unknown[]): SessionLike | undefined {
  */
 export function apply(ctx: HostContext, rawConfig: unknown): void {
   const config = resolveHostConfig(rawConfig)
+  const staticWorkspaceRoots = [...config.workspaceRoots, process.cwd()]
+  if (isPathInsideAnyRoot(config.dataDir, staticWorkspaceRoots)) {
+    throw new Error('access-grants: config.dataDir must not be inside a workspace')
+  }
   const logger = ctx.logger as LoggerLike | undefined
   const audit = new AuditLog({
     filePath: path.join(config.dataDir, 'audit.jsonl'),
@@ -104,10 +108,25 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
     return undefined
   }
 
+  const store = new TenantStore({
+    dataDir: config.dataDir,
+    tenantId: config.tenantId,
+  })
+  const storeInit = store.init()
+  if (!storeInit.ok) {
+    audit.append({
+      type: 'storage_error',
+      code: storeInit.code,
+      message: storeInit.message,
+      at: Date.now(),
+    })
+    logger?.warn(`access-grants: state store failed closed (${storeInit.code}): ${storeInit.message}`)
+  }
+
   const policy = new PolicyManager({
     policyPath: config.policyPath,
     tenantId: config.tenantId,
-    workspaceRoots: [...config.workspaceRoots, process.cwd()],
+    workspaceRoots: staticWorkspaceRoots,
     workspaceRootsProvider: () => {
       const roots: string[] = []
       for (const header of liveHeaders.values()) {
@@ -126,26 +145,14 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
     allowPolicyEdit: config.allowPolicyEdit,
     autoReload: config.autoReloadPolicy,
     reloadIntervalMs: config.policyReloadIntervalMs,
-    onEvent: (event) => auditPolicyEvent(audit, event),
+    onEvent: (event) => {
+      auditPolicyEvent(audit, event)
+      if (event.kind === 'loaded') store.updatePolicyHash(event.hash)
+    },
   })
   const initialPolicy = policy.loadInitial()
   if (!initialPolicy.ok) {
     logger?.warn(`access-grants: initial policy load failed (${initialPolicy.error.code}): ${initialPolicy.error.message}`)
-  }
-
-  const store = new TenantStore({
-    dataDir: config.dataDir,
-    tenantId: config.tenantId,
-  })
-  const storeInit = store.init()
-  if (!storeInit.ok) {
-    audit.append({
-      type: 'storage_error',
-      code: storeInit.code,
-      message: storeInit.message,
-      at: Date.now(),
-    })
-    logger?.warn(`access-grants: state store failed closed (${storeInit.code}): ${storeInit.message}`)
   }
 
   const runtime = new Runtime({
@@ -157,6 +164,7 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
     hasLiveClient: () => hasLiveOwnerClient(optionalService<unknown>(ctx, 'typertGateway')),
     askQuestions: () => optionalService<UserQuestionsService>(ctx, 'userQuestions'),
   })
+  runtime.cleanupExpired()
 
   // Register the owner-only Remote service namespace.
   new AccessGrantsService(ctx, runtime)

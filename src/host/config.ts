@@ -8,6 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { isValidTenantId } from '../core/index.ts'
 import { MAX_TENANT_ID_LENGTH } from '../core/limits.ts'
+import { isPlainRecord } from './validation.ts'
 
 export interface HostConfigInput {
   readonly tenantId?: unknown
@@ -66,10 +67,6 @@ const DEFAULT_RELOAD_INTERVAL_MS = 2_000
 const DEFAULT_SWEEP_INTERVAL_MS = 60_000
 const DEFAULT_ASK_GRACE_MS = 500
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 function isControlFree(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index)
@@ -103,7 +100,7 @@ function booleanField(name: string, value: unknown, fallback: boolean): boolean 
  * Throws an actionable error; Cordis refuses to load the plugin on failure.
  */
 export function resolveHostConfig(raw: unknown, environment: ConfigEnvironment = {}): ResolvedHostConfig {
-  if (!isPlainObject(raw)) {
+  if (!isPlainRecord(raw)) {
     throw new Error('access-grants: config must be an object')
   }
   for (const key of Object.keys(raw)) {
@@ -126,8 +123,10 @@ export function resolveHostConfig(raw: unknown, environment: ConfigEnvironment =
   const policyPath = path.resolve(raw.policyPath)
 
   const env = environment.env ?? (typeof process === 'undefined' ? {} : process.env)
+  const cwd = environment.cwd ?? (typeof process === 'undefined' ? '.' : process.cwd())
   const homeDir = environment.homeDir ?? os.homedir()
-  const dshHome = environment.dshHome ?? env.DSH_HOME ?? path.join(homeDir, '.dsh')
+  const rawDshHome = environment.dshHome ?? env.DSH_HOME ?? path.join(homeDir, '.dsh')
+  const dshHome = path.isAbsolute(rawDshHome) ? path.resolve(rawDshHome) : path.resolve(cwd, rawDshHome)
   let dataDir: string
   if (raw.dataDir === undefined) {
     dataDir = path.join(dshHome, 'permission-grants', tenantId)

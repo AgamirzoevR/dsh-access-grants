@@ -32,7 +32,7 @@ import {
   type ValidationIssue,
 } from '../core/index.ts'
 import { isControlFree } from '../core/guards.ts'
-import { MAX_SESSION_ID_LENGTH, MAX_USES } from '../core/limits.ts'
+import { MAX_USES } from '../core/limits.ts'
 import type {
   AgentLike,
   AskUserQuestionAnswer,
@@ -50,6 +50,7 @@ import type { PolicyEvent, PolicyHostError, PolicyLoadResult, PolicyManager, Pol
 import { isInsideRoot, realpathLoose } from './policy-manager.ts'
 import type { StoreError, TenantStore } from './tenant-store.ts'
 import { extractCapability } from './capability.ts'
+import { hasOnlyFields, isPlainRecord, isValidSessionId as validSessionId, messageOf } from './validation.ts'
 
 const PLUGIN_ID = 'dsh-access-grants' as const
 const MAX_LINEAGE_DEPTH = 32
@@ -173,27 +174,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!isRecord(value)) return false
-  const proto = Object.getPrototypeOf(value) as unknown
-  return proto === Object.prototype || proto === null
-}
-
-function hasOnlyFields(obj: Record<string, unknown>, allowed: readonly string[]): boolean {
-  const set = new Set(allowed)
-  return Object.keys(obj).every(key => set.has(key))
-}
-
-function validSessionId(value: unknown): value is string {
-  return typeof value === 'string'
-    && value.length > 0
-    && value.length <= MAX_SESSION_ID_LENGTH
-    && isControlFree(value)
-}
-
 function validHeader(value: unknown): value is SessionHeader {
   if (!isRecord(value)) return false
   if (!validSessionId(value.id)) return false
+  if (typeof value.version !== 'number' || !Number.isInteger(value.version) || value.version < 1) return false
+  if (typeof value.createdAt !== 'number' || !Number.isFinite(value.createdAt) || value.createdAt < 0) return false
+  if (typeof value.isSeeded !== 'boolean') return false
   if (value.origin !== undefined && value.origin !== 'subagent' && value.origin !== 'side' && value.origin !== 'rewind') {
     return false
   }
@@ -374,7 +360,12 @@ export class Runtime {
     exec: ToolExecution,
     next: () => Promise<PreToolDecision>,
   ): Promise<PreToolDecision> {
-    const at = this.now()
+    const clock = this.readClock()
+    if (!clock.ok) {
+      this.auditDenial(exec, 0, 'pre-execute', 'CLOCK_INVALID', 'Runtime clock returned an invalid timestamp')
+      return denialDecision('CLOCK_INVALID', 'Runtime clock returned an invalid timestamp')
+    }
+    const at = clock.at
     try {
       this.pruneOneTime(at)
       const outcome = this.evaluateExec(exec, at)
@@ -389,15 +380,19 @@ export class Runtime {
       }
       if (decision.action === 'allow') {
         const audited = this.auditDecision(exec, at, 'pre-execute', 'allow', decision, outcome)
-        if (!audited) return denialDecision('AUDIT_WRITE_FAILED', 'Audit log write failed')
-        return await this.callNext(next)
+        if (!audited) {
+          this.auditDenial(exec, at, 'pre-execute', 'AUDIT_WRITE_FAILED', 'Audit log write failed', outcome.identity)
+          return denialDecision('AUDIT_WRITE_FAILED', 'Audit log write failed')
+        }
+        return await this.callNext(exec, at, outcome, next)
       }
       return await this.handleAsk(exec, outcome, next, at)
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error)
+      const message = messageOf(error)
       this.audit.append({
         type: 'decision',
         code: 'ACCESS_GRANTS_INTERNAL',
+        reasonCode: 'ACCESS_GRANTS_INTERNAL',
         at,
         phase: 'pre-execute',
         action: 'deny',
@@ -411,7 +406,12 @@ export class Runtime {
   }
 
   guard(exec: ToolExecution): string | undefined {
-    const at = this.now()
+    const clock = this.readClock()
+    if (!clock.ok) {
+      this.auditDenial(exec, 0, 'guard', 'CLOCK_INVALID', 'Runtime clock returned an invalid timestamp')
+      return guardDenial('CLOCK_INVALID', 'Runtime clock returned an invalid timestamp')
+    }
+    const at = clock.at
     try {
       this.pruneOneTime(at)
       const outcome = this.evaluateExec(exec, at)
@@ -445,12 +445,18 @@ export class Runtime {
             ...(exec.callId === undefined ? {} : { callId: exec.callId }),
           }).ok
           this.clearOneTime(exec, outcome.identity.sessionId)
-          if (!audited || !usageAudited) return guardDenial('AUDIT_WRITE_FAILED', 'Audit log write failed')
+          if (!audited || !usageAudited) {
+            this.auditDenial(exec, at, 'guard', 'AUDIT_WRITE_FAILED', 'Audit log write failed', outcome.identity)
+            return guardDenial('AUDIT_WRITE_FAILED', 'Audit log write failed')
+          }
           return undefined
         }
         const audited = this.auditDecision(exec, at, 'guard', 'allow', decision, outcome)
         this.clearOneTime(exec, outcome.identity.sessionId)
-        if (!audited) return guardDenial('AUDIT_WRITE_FAILED', 'Audit log write failed')
+        if (!audited) {
+          this.auditDenial(exec, at, 'guard', 'AUDIT_WRITE_FAILED', 'Audit log write failed', outcome.identity)
+          return guardDenial('AUDIT_WRITE_FAILED', 'Audit log write failed')
+        }
         return undefined
       }
       // ask: only a single-use approval marker created by pre-execute may pass.
@@ -488,10 +494,13 @@ export class Runtime {
         ...(decision.ruleId === undefined ? {} : { ruleId: decision.ruleId }),
         explanation: 'One-time approval consumed by guard',
       }).ok
-      if (!audited) return guardDenial('AUDIT_WRITE_FAILED', 'Audit log write failed')
+      if (!audited) {
+        this.auditDenial(exec, at, 'guard', 'AUDIT_WRITE_FAILED', 'Audit log write failed', outcome.identity)
+        return guardDenial('AUDIT_WRITE_FAILED', 'Audit log write failed')
+      }
       return undefined
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error)
+      const message = messageOf(error)
       this.audit.append({
         type: 'decision',
         code: 'ACCESS_GRANTS_INTERNAL',
@@ -572,7 +581,9 @@ export class Runtime {
   }
 
   cleanupExpired(): RuntimeResult<{ readonly removed: readonly Grant[] }> {
-    const at = this.now()
+    const clock = this.readClock()
+    if (!clock.ok) return runtimeFailure('clock_invalid', 'Runtime clock returned an invalid timestamp')
+    const at = clock.at
     const result = this.store.cleanupExpired(at)
     if (!result.ok) return runtimeFailure(result.code, result.message ?? 'Cleanup failed')
     let auditFailed = false
@@ -629,8 +640,9 @@ export class Runtime {
       }
       maxUses = request.maxUses
     }
-    const at = this.now()
-    if (!Number.isFinite(at) || at < 0) return runtimeFailure('clock_invalid', 'Clock returned an invalid timestamp')
+    const clock = this.readClock()
+    if (!clock.ok) return runtimeFailure('clock_invalid', 'Runtime clock returned an invalid timestamp')
+    const at = clock.at
     const grant: Grant = {
       id: `g-${randomUUID()}`,
       tenantId: policy.tenantId,
@@ -684,7 +696,9 @@ export class Runtime {
     if (!validSessionId(rawRequest.sessionId)) return runtimeFailure('invalid_request', 'Invalid sessionId')
     if (typeof rawRequest.grantId !== 'string' || rawRequest.grantId.length === 0) return runtimeFailure('invalid_request', 'Invalid grantId')
     if (rawRequest.reason !== undefined && typeof rawRequest.reason !== 'string') return runtimeFailure('invalid_request', 'Invalid reason')
-    const at = this.now()
+    const clock = this.readClock()
+    if (!clock.ok) return runtimeFailure('clock_invalid', 'Runtime clock returned an invalid timestamp')
+    const at = clock.at
     const result = this.store.revokeGrant(
       rawRequest.sessionId,
       rawRequest.grantId,
@@ -712,7 +726,9 @@ export class Runtime {
     }
     if (!validSessionId(rawRequest.sessionId)) return runtimeFailure('invalid_request', 'Invalid sessionId')
     if (rawRequest.reason !== undefined && typeof rawRequest.reason !== 'string') return runtimeFailure('invalid_request', 'Invalid reason')
-    const at = this.now()
+    const clock = this.readClock()
+    if (!clock.ok) return runtimeFailure('clock_invalid', 'Runtime clock returned an invalid timestamp')
+    const at = clock.at
     const result = this.store.revokeAll(
       rawRequest.sessionId,
       at,
@@ -745,6 +761,9 @@ export class Runtime {
     if (!validSessionId(rawRequest.sessionId)) return runtimeFailure('invalid_request', 'Invalid sessionId')
     const policyState = this.policy.getState()
     if (policyState.policy === null) return runtimeFailure('policy_unavailable', policyState.error?.message ?? 'Policy is not loaded')
+    const clock = this.readClock()
+    if (!clock.ok) return runtimeFailure('clock_invalid', 'Runtime clock returned an invalid timestamp')
+    const at = clock.at
     const sessionId = rawRequest.sessionId
     if (rawRequest.settings === null) {
       const result = this.store.setSettings(sessionId, null)
@@ -752,7 +771,7 @@ export class Runtime {
       const audited = this.audit.append({
         type: 'settings_updated',
         code: 'settings_updated',
-        at: this.now(),
+        at,
         sessionId,
         actor: 'owner',
         cleared: true,
@@ -782,7 +801,7 @@ export class Runtime {
     const audited = this.audit.append({
       type: 'settings_updated',
       code: 'settings_updated',
-      at: this.now(),
+      at,
       sessionId,
       actor: 'owner',
       ...(normalized.profileId === undefined ? {} : { profileId: normalized.profileId }),
@@ -792,12 +811,40 @@ export class Runtime {
     return { ok: true, settings: normalized }
   }
 
-  private async callNext(next: () => Promise<PreToolDecision>): Promise<PreToolDecision> {
+  private readClock(): { readonly ok: true; readonly at: number } | { readonly ok: false } {
+    const at = this.now()
+    return typeof at === 'number' && Number.isFinite(at) && at >= 0
+      ? { ok: true, at }
+      : { ok: false }
+  }
+
+  private denyAsk(
+    exec: ToolExecution,
+    at: number,
+    identity: ResolvedIdentity,
+    code: string,
+    message: string,
+    approvalOutcome: 'denied' | 'failed',
+    ruleId?: string,
+    detail?: string,
+  ): PreToolDecision {
+    this.auditApproval(exec, at, identity, approvalOutcome, code, ruleId, detail ?? message)
+    this.auditDenial(exec, at, 'pre-execute', code, message, identity)
+    return denialDecision(code, message)
+  }
+
+  private async callNext(
+    exec: ToolExecution,
+    at: number,
+    outcome: EvaluationContext,
+    next: () => Promise<PreToolDecision>,
+  ): Promise<PreToolDecision> {
     try {
       return await next()
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error)
-      return denialDecision('ACCESS_GRANTS_INTERNAL', `next() failed: ${message}`)
+      const message = `next() failed: ${messageOf(error)}`
+      this.auditDenial(exec, at, 'pre-execute', 'ACCESS_GRANTS_INTERNAL', message, outcome.identity)
+      return denialDecision('ACCESS_GRANTS_INTERNAL', message)
     }
   }
 
@@ -811,14 +858,17 @@ export class Runtime {
     const rule = decision.ruleId === undefined ? undefined : policy.rules.find(candidate => candidate.id === decision.ruleId)
     const ruleForBounds = rule !== undefined && rule.action === 'ask' && rule.grant !== undefined ? rule : undefined
     if (identity.role === 'subagent') {
-      this.auditApproval(exec, at, identity, 'denied', 'DELEGATED_CALLER', rule?.id)
-      this.auditDecision(exec, at, 'pre-execute', 'deny', decision, outcome)
-      return denialDecision('DELEGATED_CALLER', 'Subagents cannot request interactive approval')
+      return this.denyAsk(
+        exec, at, identity, 'DELEGATED_CALLER',
+        'Subagents cannot request interactive approval', 'denied', ruleForBounds?.id ?? rule?.id,
+      )
     }
     const service = this.askQuestions?.()
     if (service === undefined || exec.agent === undefined) {
-      this.auditApproval(exec, at, identity, 'failed', 'APPROVAL_UNAVAILABLE', rule?.id)
-      return denialDecision('APPROVAL_UNAVAILABLE', 'No user-questions answerer is available')
+      return this.denyAsk(
+        exec, at, identity, 'APPROVAL_UNAVAILABLE',
+        'No user-questions answerer is available', 'failed', ruleForBounds?.id ?? rule?.id,
+      )
     }
     const { question, options } = buildApprovalQuestion(this.config.locale, exec.name, ruleForBounds, capability)
     const optionByLabel = new Map(options.map(option => [option.label, option]))
@@ -828,15 +878,21 @@ export class Runtime {
     const abortFromParent = (): void => {
       controller.abort(exec.signal?.reason ?? new Error('Tool execution was cancelled'))
     }
-    if (exec.signal !== undefined) {
-      if (exec.signal.aborted) {
-        this.auditApproval(exec, at, identity, 'denied', 'APPROVAL_ABORTED', rule?.id)
-        return denialDecision('APPROVAL_ABORTED', 'Tool execution was cancelled before approval')
-      }
-      exec.signal.addEventListener('abort', abortFromParent, { once: true })
+    if (exec.signal !== undefined && exec.signal.aborted) {
+      return this.denyAsk(
+        exec, at, identity, 'APPROVAL_ABORTED',
+        'Tool execution was cancelled before approval', 'denied', ruleForBounds?.id ?? rule?.id,
+      )
     }
     const liveClient = this.hasLiveClient?.() === true
-    if (!liveClient && this.config.askGraceMs > 0) {
+    if (!liveClient && this.config.askGraceMs <= 0) {
+      return this.denyAsk(
+        exec, at, identity, 'APPROVAL_ABORTED',
+        'No owner client is connected to answer the approval request', 'failed', ruleForBounds?.id ?? rule?.id,
+      )
+    }
+    if (exec.signal !== undefined) exec.signal.addEventListener('abort', abortFromParent, { once: true })
+    if (!liveClient) {
       graceTimer = setTimeout(() => {
         graceExpired = true
         controller.abort(new Error('No owner client is connected to answer the approval request'))
@@ -854,7 +910,7 @@ export class Runtime {
       const rawCode = typeof error === 'object' && error !== null && 'code' in error
         ? String((error as { code: unknown }).code)
         : undefined
-      const message = error instanceof Error ? error.message : String(error)
+      const message = messageOf(error)
       let code = 'APPROVAL_FAILED'
       if (graceExpired) code = 'APPROVAL_ABORTED'
       else if (rawCode === 'NO_PROVIDER') code = 'APPROVAL_UNAVAILABLE'
@@ -862,13 +918,21 @@ export class Runtime {
       else if (rawCode === 'DELEGATED_CALLER') code = 'DELEGATED_CALLER'
       else if (rawCode === 'CALLER_NOT_LIVE') code = 'APPROVAL_UNAVAILABLE'
       else if (controller.signal.aborted) code = 'APPROVAL_ABORTED'
-      this.auditApproval(exec, at, identity, code === 'DELEGATED_CALLER' ? 'denied' : 'failed', code, rule?.id, message)
-      return denialDecision(code, message)
+      return this.denyAsk(
+        exec, at, identity, code, message,
+        code === 'DELEGATED_CALLER' ? 'denied' : 'failed',
+        ruleForBounds?.id ?? rule?.id,
+      )
     } finally {
       if (graceTimer !== undefined) clearTimeout(graceTimer)
       if (exec.signal !== undefined) exec.signal.removeEventListener('abort', abortFromParent)
     }
 
+    const afterClock = this.readClock()
+    if (!afterClock.ok) {
+      return this.denyAsk(exec, at, identity, 'CLOCK_INVALID', 'Runtime clock returned an invalid timestamp', 'failed', rule?.id)
+    }
+    const answeredAt = afterClock.at
     const item = answer.answers.find(candidate => candidate.id === question.id)
     const selected = item?.selected
     if (
@@ -878,23 +942,31 @@ export class Runtime {
       || selected.length !== 1
       || selected[0] === undefined
     ) {
-      this.auditApproval(exec, at, identity, 'failed', 'APPROVAL_INVALID_ANSWER', rule?.id)
-      return denialDecision('APPROVAL_INVALID_ANSWER', 'Approval answer was not a single offered option')
+      return this.denyAsk(
+        exec, answeredAt, identity, 'APPROVAL_INVALID_ANSWER',
+        'Approval answer was not a single offered option', 'failed', ruleForBounds?.id ?? rule?.id,
+      )
     }
     const choice = optionByLabel.get(selected[0])
     if (choice === undefined) {
-      this.auditApproval(exec, at, identity, 'failed', 'APPROVAL_INVALID_ANSWER', rule?.id)
-      return denialDecision('APPROVAL_INVALID_ANSWER', 'Approval answer is not an offered option')
+      return this.denyAsk(
+        exec, answeredAt, identity, 'APPROVAL_INVALID_ANSWER',
+        'Approval answer is not an offered option', 'failed', ruleForBounds?.id ?? rule?.id,
+      )
     }
     if (choice.kind === 'deny') {
-      this.auditApproval(exec, at, identity, 'denied', 'APPROVAL_DENIED', rule?.id)
-      this.auditDecision(exec, at, 'pre-execute', 'deny', decision, outcome, 'APPROVAL_DENIED')
-      return denialDecision('APPROVAL_DENIED', 'The user denied the call')
+      return this.denyAsk(
+        exec, answeredAt, identity, 'APPROVAL_DENIED',
+        'The user denied the call', 'denied', ruleForBounds?.id ?? rule?.id,
+      )
     }
     if (choice.kind === 'once') {
       const callId = exec.callId
       if (typeof callId !== 'string' || callId.length === 0) {
-        return denialDecision('APPROVAL_INVALID_CALL', 'Tool call identity is unavailable')
+        return this.denyAsk(
+          exec, answeredAt, identity, 'APPROVAL_INVALID_CALL',
+          'Tool call identity is unavailable', 'failed', ruleForBounds?.id ?? rule?.id,
+        )
       }
       if (this.oneTime.size >= MAX_ONE_TIME_MARKERS) {
         const oldest = this.oneTime.keys().next().value
@@ -903,15 +975,15 @@ export class Runtime {
       this.oneTime.set(`${identity.sessionId}\u0000${callId}`, {
         sessionId: identity.sessionId,
         capabilityKey: capabilityKey(capability),
-        expiresAt: at + ONE_TIME_TTL_MS,
+        expiresAt: answeredAt + ONE_TIME_TTL_MS,
         tool: exec.name,
       })
-      const approvalAudited = this.auditApproval(exec, at, identity, 'allow_once', 'approval_once', rule?.id)
+      const approvalAudited = this.auditApproval(exec, answeredAt, identity, 'allow_once', 'approval_once', rule?.id)
       const decisionAudited = this.audit.append({
         type: 'decision',
         code: 'approval_once',
         reasonCode: 'approval_once',
-        at,
+        at: answeredAt,
         phase: 'pre-execute',
         action: 'allow',
         source: 'approval',
@@ -924,33 +996,56 @@ export class Runtime {
       }).ok
       if (!approvalAudited || !decisionAudited) {
         this.oneTime.delete(`${identity.sessionId}\u0000${callId}`)
-        return denialDecision('AUDIT_WRITE_FAILED', 'Audit log write failed')
+        return this.denyAsk(
+          exec, answeredAt, identity, 'AUDIT_WRITE_FAILED',
+          'Audit log write failed', 'failed', rule?.id,
+        )
       }
-      return await this.callNext(next)
+      return await this.callNext(exec, answeredAt, outcome, next)
     }
 
-    // TTL grant choice.
+    // TTL grant choice; re-read the policy after the human wait so issuedAt and
+    // bounds reflect the policy active at approval completion.
     if (ruleForBounds === undefined || choice.ttl === undefined) {
-      return denialDecision('APPROVAL_INVALID_OPTION', 'This ask cannot create a grant')
+      return this.denyAsk(
+        exec, answeredAt, identity, 'APPROVAL_INVALID_OPTION',
+        'This ask cannot create a grant', 'failed', ruleForBounds?.id ?? rule?.id,
+      )
+    }
+    const currentState = this.policy.getState()
+    if (currentState.policy === null || currentState.hash === null) {
+      return this.denyAsk(
+        exec, answeredAt, identity, 'POLICY_UNAVAILABLE',
+        currentState.error?.message ?? 'Policy is not loaded', 'failed', ruleForBounds.id,
+      )
+    }
+    const currentRule = currentState.policy.rules.find(candidate => candidate.id === ruleForBounds.id)
+    if (currentRule === undefined || currentRule.action !== 'ask' || currentRule.grant === undefined) {
+      return this.denyAsk(
+        exec, answeredAt, identity, 'APPROVAL_INVALID_OPTION',
+        'The rule no longer permits a grant', 'failed', ruleForBounds.id,
+      )
     }
     const ttl = choice.ttl
     const ttlMs = ttl === 'session' ? null : parseDurationMs(ttl)
     if (ttl !== 'session' && ttlMs === null) {
-      this.auditApproval(exec, at, identity, 'failed', 'GRANT_INVALID', ruleForBounds.id)
-      return denialDecision('GRANT_INVALID', 'Invalid TTL option')
+      return this.denyAsk(
+        exec, answeredAt, identity, 'GRANT_INVALID',
+        'Invalid TTL option', 'failed', currentRule.id,
+      )
     }
     const grant: Grant = {
       id: `g-${randomUUID()}`,
-      tenantId: policy.tenantId,
+      tenantId: currentState.policy.tenantId,
       sessionId: identity.sessionId,
-      ruleId: ruleForBounds.id,
-      policyHash: outcome.policyHash,
+      ruleId: currentRule.id,
+      policyHash: currentState.hash,
       scope: 'call',
       capability,
       ttl,
-      issuedAt: at,
-      expiresAt: ttl === 'session' ? null : at + (ttlMs ?? 0),
-      maxUses: ruleForBounds.grant?.maxUses ?? 1,
+      issuedAt: answeredAt,
+      expiresAt: ttl === 'session' ? null : answeredAt + (ttlMs ?? 0),
+      maxUses: currentRule.grant.maxUses,
       usesUsed: 0,
       source: 'approval',
       issuedBy: 'owner',
@@ -958,23 +1053,29 @@ export class Runtime {
     }
     const shape = validateGrantShape(grant)
     if (!shape.ok) {
-      this.auditApproval(exec, at, identity, 'failed', 'GRANT_INVALID', ruleForBounds.id, `${shape.code} at ${shape.path}`)
-      return denialDecision('GRANT_INVALID', `${shape.code} at ${shape.path}`)
+      return this.denyAsk(
+        exec, answeredAt, identity, 'GRANT_INVALID',
+        `${shape.code} at ${shape.path}`, 'failed', currentRule.id,
+      )
     }
-    const bounds = checkGrantAgainstRule(shape.grant, ruleForBounds)
+    const bounds = checkGrantAgainstRule(shape.grant, currentRule)
     if (!bounds.ok) {
-      this.auditApproval(exec, at, identity, 'failed', 'GRANT_INVALID', ruleForBounds.id, bounds.message)
-      return denialDecision('GRANT_INVALID', bounds.message)
+      return this.denyAsk(
+        exec, answeredAt, identity, 'GRANT_INVALID',
+        bounds.message, 'failed', currentRule.id,
+      )
     }
     const added = this.store.addGrant(identity.sessionId, shape.grant)
     if (!added.ok) {
-      this.auditApproval(exec, at, identity, 'failed', 'GRANT_PERSIST_FAILED', ruleForBounds.id, added.message)
-      return denialDecision('GRANT_PERSIST_FAILED', added.message ?? 'Unable to persist grant')
+      return this.denyAsk(
+        exec, answeredAt, identity, 'GRANT_PERSIST_FAILED',
+        added.message ?? 'Unable to persist grant', 'failed', currentRule.id,
+      )
     }
     const grantAudited = this.audit.append({
       type: 'grant_issued',
       code: 'grant_issued',
-      at,
+      at: answeredAt,
       grantId: shape.grant.id,
       sessionId: shape.grant.sessionId,
       ruleId: shape.grant.ruleId,
@@ -987,31 +1088,37 @@ export class Runtime {
       capability: shape.grant.capability,
       actor: 'owner',
     }).ok
-    const approvalAudited = this.auditApproval(exec, at, identity, 'grant', 'approval_grant', ruleForBounds.id, undefined, shape.grant.id)
+    const approvalAudited = this.auditApproval(exec, answeredAt, identity, 'grant', 'approval_grant', currentRule.id, undefined, shape.grant.id)
     const decisionAudited = this.audit.append({
       type: 'decision',
       code: 'approval_grant',
       reasonCode: 'approval_grant',
-      at,
+      at: answeredAt,
       phase: 'pre-execute',
       action: 'allow',
       source: 'approval',
       tool: exec.name,
       sessionId: identity.sessionId,
       agentRole: identity.role,
-      ruleId: ruleForBounds.id,
+      ruleId: currentRule.id,
       grantId: shape.grant.id,
       ...(exec.callId === undefined ? {} : { callId: exec.callId }),
       explanation: 'User granted a bounded grant',
     }).ok
     if (!grantAudited || !approvalAudited || !decisionAudited) {
       this.store.removeGrant(shape.grant.id)
-      return denialDecision('AUDIT_WRITE_FAILED', 'Audit log write failed')
+      return this.denyAsk(
+        exec, answeredAt, identity, 'AUDIT_WRITE_FAILED',
+        'Audit log write failed', 'failed', currentRule.id,
+      )
     }
-    return await this.callNext(next)
+    return await this.callNext(exec, answeredAt, outcome, next)
   }
 
   private evaluateExec(exec: ToolExecution, at: number): EvaluationOutcome {
+    if (typeof at !== 'number' || !Number.isFinite(at) || at < 0) {
+      return { ok: false, code: 'CLOCK_INVALID', message: 'Runtime clock returned an invalid timestamp' }
+    }
     const identityResult = this.resolveIdentity(exec)
     if (!identityResult.ok) return identityResult
     const identity = identityResult.identity
@@ -1028,7 +1135,7 @@ export class Runtime {
     const policy = policyState.policy
     const cwd = identity.header.cwd
     if (typeof cwd === 'string' && cwd.length > 0) {
-      if (this.policy.isPathInsideDirectory(cwd)) {
+      if (this.policy.isPolicyInsideDirectory(cwd)) {
         return {
           ok: false,
           code: 'POLICY_IN_WORKSPACE',

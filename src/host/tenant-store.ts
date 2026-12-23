@@ -10,17 +10,12 @@
 
 import {
   chmodSync,
-  closeSync,
-  fsyncSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
-  renameSync,
-  unlinkSync,
-  writeSync,
 } from 'node:fs'
 import path from 'node:path'
+import { writeAtomicFile } from './atomic-file.ts'
 import {
   consumeGrantUse as consumeCoreGrantUse,
   grantStatus,
@@ -34,7 +29,8 @@ import {
   type SessionSettings,
 } from '../core/index.ts'
 import { isControlFree } from '../core/guards.ts'
-import { MAX_GRANT_ID_LENGTH, MAX_SESSION_ID_LENGTH, MAX_SESSION_TIGHTENINGS } from '../core/limits.ts'
+import { MAX_GRANT_ID_LENGTH, MAX_SESSION_TIGHTENINGS } from '../core/limits.ts'
+import { hasOnlyFields, isPlainRecord as isPlainObject, isValidSessionId as validSessionId, messageOf } from './validation.ts'
 
 const STATE_VERSION = 1
 const STATE_FILE = 'state.json'
@@ -81,35 +77,24 @@ interface StoreState {
   readonly sessions: readonly SessionRecord[]
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function hasExactKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
-  return Object.keys(obj).every(key => allowed.has(key))
-}
-
 function validTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
 }
 
-function validSessionId(value: unknown): value is string {
-  return typeof value === 'string'
-    && value.length > 0
-    && value.length <= MAX_SESSION_ID_LENGTH
-    && isControlFree(value)
+function safeTimestamp(value: unknown): number {
+  return validTimestamp(value) ? value : 0
 }
 
 function validateTightening(raw: unknown): RuleTightening | null {
   if (!isPlainObject(raw)) return null
-  if (!hasExactKeys(raw, new Set(['ruleId', 'action']))) return null
+  if (!hasOnlyFields(raw, ['ruleId', 'action'])) return null
   if (typeof raw.ruleId !== 'string' || !isValidRuleId(raw.ruleId) || !isAction(raw.action)) return null
   return { ruleId: raw.ruleId, action: raw.action }
 }
 
 function validateStoredSettings(raw: unknown, sessionId: string): SessionSettings | null {
   if (!isPlainObject(raw)) return null
-  if (!hasExactKeys(raw, new Set(['sessionId', 'profileId', 'tightenings']))) return null
+  if (!hasOnlyFields(raw, ['sessionId', 'profileId', 'tightenings'])) return null
   if (raw.sessionId !== sessionId) return null
   let profileId: string | undefined
   if (Object.hasOwn(raw, 'profileId')) {
@@ -149,14 +134,14 @@ function parseState(text: string, tenantId: string): StoreState | { readonly err
     return { error: 'state file is not valid JSON' }
   }
   if (!isPlainObject(parsed)) return { error: 'state root must be an object' }
-  if (!hasExactKeys(parsed, new Set(['version', 'tenantId', 'metadata', 'sessions']))) {
+  if (!hasOnlyFields(parsed, ['version', 'tenantId', 'metadata', 'sessions'])) {
     return { error: 'state root has unknown or missing fields' }
   }
   if (parsed.version !== STATE_VERSION) return { error: 'state version is unsupported' }
   if (parsed.tenantId !== tenantId) return { error: 'state tenantId does not match configured tenant' }
   if (!isPlainObject(parsed.metadata)) return { error: 'state metadata must be an object' }
   const meta = parsed.metadata
-  if (!hasExactKeys(meta, new Set(['createdAt', 'updatedAt', 'policyHash']))) {
+  if (!hasOnlyFields(meta, ['createdAt', 'updatedAt', 'policyHash'])) {
     return { error: 'state metadata has unknown fields' }
   }
   if (!validTimestamp(meta.createdAt) || !validTimestamp(meta.updatedAt)) {
@@ -175,7 +160,7 @@ function parseState(text: string, tenantId: string): StoreState | { readonly err
   const grantIds = new Set<string>()
   for (const rawSession of parsed.sessions) {
     if (!isPlainObject(rawSession)) return { error: 'state session record must be an object' }
-    if (!hasExactKeys(rawSession, new Set(['sessionId', 'grants', 'settings']))) {
+    if (!hasOnlyFields(rawSession, ['sessionId', 'grants', 'settings'])) {
       return { error: 'state session record has unknown fields' }
     }
     if (!validSessionId(rawSession.sessionId)) return { error: 'state sessionId is invalid' }
@@ -217,35 +202,6 @@ function parseState(text: string, tenantId: string): StoreState | { readonly err
       ...(typeof meta.policyHash === 'string' ? { policyHash: meta.policyHash } : {}),
     },
     sessions,
-  }
-}
-
-function writeAtomic(target: string, content: string): void {
-  const directory = path.dirname(target)
-  const temp = path.join(directory, `.${path.basename(target)}.${String(process.pid)}.${Date.now()}.tmp`)
-  let fd: number | undefined
-  try {
-    fd = openSync(temp, 'wx', 0o600)
-    writeSync(fd, content, undefined, 'utf8')
-    try {
-      fsyncSync(fd)
-    } catch {
-      // Best effort durability; rename remains atomic.
-    }
-    closeSync(fd)
-    fd = undefined
-    renameSync(temp, target)
-    try {
-      chmodSync(target, 0o600)
-    } catch {
-      // Windows has no POSIX mode bits.
-    }
-  } catch (error: unknown) {
-    if (fd !== undefined) {
-      try { closeSync(fd) } catch { /* ignore */ }
-    }
-    try { unlinkSync(temp) } catch { /* ignore */ }
-    throw error
   }
 }
 
@@ -300,7 +256,7 @@ export class TenantStore {
         ? String((error as { code: unknown }).code)
         : ''
       if (code === 'ENOENT') {
-        const at = this.now()
+        const at = safeTimestamp(this.now())
         this.state = {
           version: STATE_VERSION,
           tenantId: this.tenantId,
@@ -331,6 +287,23 @@ export class TenantStore {
     return { ...state.metadata }
   }
 
+  /** Remember the currently active policy hash in tenant metadata. */
+  updatePolicyHash(hash: string): StoreResult<{ readonly policyHash: string }> {
+    if (typeof hash !== 'string' || hash.length === 0 || hash.length > 256) {
+      return failure('policy_hash_invalid', 'Invalid policy hash')
+    }
+    return this.mutate((state) => {
+      if (state.metadata.policyHash === hash) return { unchanged: true, result: { ok: true, policyHash: hash } }
+      return {
+        next: {
+          ...state,
+          metadata: { ...state.metadata, policyHash: hash },
+        },
+        result: { ok: true, policyHash: hash },
+      }
+    })
+  }
+
   addGrant(sessionId: string, rawGrant: Grant): StoreResult<{ readonly grant: Grant }> {
     if (!validSessionId(sessionId)) return failure('session_invalid', 'Invalid sessionId')
     const shape = validateGrantShape(rawGrant)
@@ -343,6 +316,9 @@ export class TenantStore {
         return { failure: failure('grant_duplicate', `Grant id "${grant.id}" already exists`) }
       }
       const existing = state.sessions.find(entry => entry.sessionId === sessionId)
+      if (existing === undefined && state.sessions.length >= MAX_SESSIONS) {
+        return { failure: failure('session_limit', 'Tenant session limit reached') }
+      }
       const currentGrants = existing?.grants ?? []
       if (currentGrants.length >= MAX_GRANTS_PER_SESSION) {
         return { failure: failure('grant_limit', 'Session grant limit reached') }
@@ -426,37 +402,37 @@ export class TenantStore {
 
   revokeAll(sessionId: string, at: number, reason?: string): StoreResult<{ readonly grants: readonly Grant[] }> {
     if (!validSessionId(sessionId)) return failure('session_invalid', 'Invalid sessionId')
-    const health = this.healthFailure()
-    if (health !== null) return health
-    const state = this.state
-    if (state === null) return failure('storage_unavailable', 'Store is not initialized')
-    const record = state.sessions.find(entry => entry.sessionId === sessionId)
-    if (record === undefined || record.grants.length === 0) return { ok: true, grants: [] }
-    const changed: Grant[] = []
-    const nextGrants: Grant[] = []
-    for (const grant of record.grants) {
-      if (grant.revoked) {
-        nextGrants.push(grant)
-        continue
+    return this.mutate((state) => {
+      const record = state.sessions.find(entry => entry.sessionId === sessionId)
+      if (record === undefined || record.grants.length === 0) {
+        return { unchanged: true, result: { ok: true, grants: [] } }
       }
-      const revoked = revokeCoreGrant(grant, at, reason)
-      if (!revoked.ok) return failure(revoked.code, `Unable to revoke grant: ${revoked.code}`)
-      nextGrants.push(revoked.grant)
-      changed.push(revoked.grant)
-    }
-    if (changed.length === 0) return { ok: true, grants: [] }
-    const nextRecord: SessionRecord = {
-      sessionId: record.sessionId,
-      grants: nextGrants,
-      ...(record.settings === undefined ? {} : { settings: record.settings }),
-    }
-    const next: StoreState = {
-      ...state,
-      sessions: state.sessions.map(entry => entry.sessionId === sessionId ? nextRecord : entry),
-    }
-    const written = this.commit(next)
-    if (written !== null) return written
-    return { ok: true, grants: changed }
+      const changed: Grant[] = []
+      const nextGrants: Grant[] = []
+      for (const grant of record.grants) {
+        if (grant.revoked) {
+          nextGrants.push(grant)
+          continue
+        }
+        const revoked = revokeCoreGrant(grant, at, reason)
+        if (!revoked.ok) return { failure: failure(revoked.code, `Unable to revoke grant: ${revoked.code}`) }
+        nextGrants.push(revoked.grant)
+        changed.push(revoked.grant)
+      }
+      if (changed.length === 0) return { unchanged: true, result: { ok: true, grants: [] } }
+      const nextRecord: SessionRecord = {
+        sessionId: record.sessionId,
+        grants: nextGrants,
+        ...(record.settings === undefined ? {} : { settings: record.settings }),
+      }
+      return {
+        next: {
+          ...state,
+          sessions: state.sessions.map(entry => entry.sessionId === sessionId ? nextRecord : entry),
+        },
+        result: { ok: true, grants: changed },
+      }
+    })
   }
 
   setSettings(sessionId: string, settings: SessionSettings | null): StoreResult<{ readonly settings: SessionSettings | null }> {
@@ -482,6 +458,9 @@ export class TenantStore {
         }
       }
       if (existing === undefined && normalized !== null) {
+        if (state.sessions.length >= MAX_SESSIONS) {
+          return { failure: failure('session_limit', 'Tenant session limit reached') }
+        }
         nextSessions.push({ sessionId, grants, settings: normalized })
         nextSessions.sort((a, b) => a.sessionId.localeCompare(b.sessionId))
       }
@@ -559,7 +538,10 @@ export class TenantStore {
   }
 
   private commit(next: StoreState): { readonly ok: false; readonly code: string; readonly message: string } | null {
-    const at = this.now()
+    if (next.sessions.length > MAX_SESSIONS) {
+      return this.failMutation('storage_too_large', 'State exceeds the maximum session count')
+    }
+    const at = safeTimestamp(this.now())
     const updated: StoreState = {
       ...next,
       metadata: {
@@ -567,9 +549,12 @@ export class TenantStore {
         updatedAt: Math.max(next.metadata.updatedAt, at),
       },
     }
+    const text = `${JSON.stringify(updated, null, 2)}\n`
+    if (Buffer.byteLength(text, 'utf8') > MAX_STATE_BYTES) {
+      return this.failMutation('storage_too_large', 'State exceeds the maximum file size')
+    }
     try {
-      mkdirSync(this.dataDir, { recursive: true, mode: 0o700 })
-      writeAtomic(this.stateFile, `${JSON.stringify(updated, null, 2)}\n`)
+      writeAtomicFile(this.stateFile, text, { ensureDir: true })
       this.state = updated
       return null
     } catch (error: unknown) {
@@ -591,10 +576,6 @@ export class TenantStore {
 
 function failure(code: string, message: string): { readonly ok: false; readonly code: string; readonly message: string } {
   return { ok: false, code, message }
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }
 
 type MutateOutcome<T> =

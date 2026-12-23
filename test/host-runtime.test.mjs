@@ -202,6 +202,17 @@ test('pre-execute deny rules, deny-invariants, missing identity and unknown tool
     const guardDenied = env.runtime.guard(execFor(agent, 'read', { file_path: 'src/.env' }));
     assert.equal(typeof guardDenied, 'string');
     assert.match(guardDenied, /ACCESS_GRANTS_DENIED/);
+
+    const badHeaderAgent = {
+      id: 's-bad-header',
+      session: {
+        id: 's-bad-header',
+        header: { version: 4, id: 's-bad-header', createdAt: 1, isSeeded: 'no', cwd: 'C:/workspace' },
+      },
+    };
+    const badHeader = await env.runtime.preExecute(execFor(badHeaderAgent, 'read', { file_path: 'src/a.ts' }), env.next);
+    assert.equal(badHeader.kind, 'deny');
+    assert.equal(badHeader.info?.code, 'IDENTITY_UNAVAILABLE');
   } finally {
     env.cleanup();
   }
@@ -327,6 +338,8 @@ test('approval deny, invalid answer, provider error, subagent and no answerer al
     const providerError = await env.runtime.preExecute(execFor(agent, 'edit', { file_path: 'src/app.ts' }, 'c3'), env.next);
     assert.equal(providerError.kind, 'deny');
     assert.equal(providerError.info?.code, 'APPROVAL_UNAVAILABLE');
+    const providerAudit = env.audit.readRecent(100).entries.filter(entry => entry.type === 'decision');
+    assert.ok(providerAudit.some(entry => entry.action === 'deny' && entry.code === 'APPROVAL_UNAVAILABLE'));
 
     env.setAnswerer(undefined);
     const unavailable = await env.runtime.preExecute(execFor(agent, 'edit', { file_path: 'src/app.ts' }, 'c4'), env.next);
@@ -346,6 +359,47 @@ test('approval deny, invalid answer, provider error, subagent and no answerer al
     assert.equal(called, false);
     assert.equal(childDenied.kind, 'deny');
     assert.equal(childDenied.info?.code, 'DELEGATED_CALLER');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('askGraceMs 0 without a live owner client denies ask immediately', async () => {
+  const env = setup({ askGraceMs: 0, liveClient: false });
+  try {
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+    env.setAnswerer({
+      ask() {
+        return new Promise(() => {});
+      },
+    });
+    const started = Date.now();
+    const decision = await env.runtime.preExecute(execFor(agent, 'edit', { file_path: 'src/app.ts' }, 'zero'), env.next);
+    const elapsed = Date.now() - started;
+    assert.equal(decision.kind, 'deny');
+    assert.equal(decision.info?.code, 'APPROVAL_ABORTED');
+    assert.ok(elapsed < 200, `expected immediate fail-closed deny, took ${elapsed}ms`);
+    const decisions = env.audit.readRecent(50).entries.filter(entry => entry.type === 'decision' && entry.phase === 'pre-execute');
+    assert.ok(decisions.some(entry => entry.action === 'deny' && entry.code === 'APPROVAL_ABORTED'));
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('next() failure after allow is audited as deny rather than leaving an allow record', async () => {
+  const env = setup();
+  try {
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+    const failingNext = async () => { throw new Error('downstream failed') };
+    const decision = await env.runtime.preExecute(execFor(agent, 'read', { file_path: 'src/a.ts' }, 'next-fail'), failingNext);
+    assert.equal(decision.kind, 'deny');
+    assert.equal(decision.info?.code, 'ACCESS_GRANTS_INTERNAL');
+    const decisions = env.audit.readRecent(50).entries.filter(entry => entry.type === 'decision');
+    const last = decisions.at(-1);
+    assert.equal(last.action, 'deny');
+    assert.equal(last.code, 'ACCESS_GRANTS_INTERNAL');
   } finally {
     env.cleanup();
   }
@@ -503,14 +557,17 @@ test('subagent inheritance is denied when rule.grant.subagents is false', async 
       capability: { tool: 'bash', effect: 'execute', paths: [] },
     });
     assert.equal(issued.ok, true);
-    const rootExec = execFor(rootAgent, 'bash', { command: 'echo hi' }, 'bash-root');
-    assert.equal((await env.runtime.preExecute(rootExec, env.next)).kind, 'allow');
-    assert.equal(env.runtime.guard(rootExec), undefined);
-    // maxUses=1 for shell-ask, so test a second grant for child with parent capability; expected no inheritance.
+    // The parent grant is still active; the child must still not inherit it.
     env.setAnswerer(undefined);
     const childExec = await env.runtime.preExecute(execFor(childAgent, 'bash', { command: 'echo hi' }, 'bash-child'), env.next);
     assert.equal(childExec.kind, 'deny');
     assert.equal(childExec.info?.code, 'DELEGATED_CALLER');
+    assert.equal(env.store.getGrants('s-root')[0].usesUsed, 0);
+    // The root still uses the grant normally.
+    const rootExec = execFor(rootAgent, 'bash', { command: 'echo hi' }, 'bash-root');
+    assert.equal((await env.runtime.preExecute(rootExec, env.next)).kind, 'allow');
+    assert.equal(env.runtime.guard(rootExec), undefined);
+    assert.equal(env.store.getGrants('s-root')[0].usesUsed, 1);
   } finally {
     env.cleanup();
   }

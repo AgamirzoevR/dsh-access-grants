@@ -5,7 +5,7 @@ import os from 'node:os';
 import {
   mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync,
 } from 'node:fs';
-import { PolicyManager, hashPolicy, canonicalizePolicy } from '../src/host/policy-manager.ts';
+import { PolicyManager, hashPolicy, canonicalizePolicy, isPathInsideAnyRoot } from '../src/host/policy-manager.ts';
 
 function tempRoot() {
   return mkdtempSync(path.join(os.tmpdir(), 'dsh-grants-policy-'));
@@ -254,6 +254,19 @@ test('PolicyManager watches policy file and reloads automatically', async () => 
     } finally {
       manager.stopWatching();
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('isPathInsideAnyRoot detects lexical and nested workspace containment', () => {
+  const root = tempRoot();
+  try {
+    const workspace = path.join(root, 'workspace');
+    mkdirSync(workspace, { recursive: true });
+    assert.equal(isPathInsideAnyRoot(path.join(workspace, 'state.json'), [workspace]), true);
+    assert.equal(isPathInsideAnyRoot(workspace, [workspace]), true);
+    assert.equal(isPathInsideAnyRoot(path.join(root, 'other', 'state.json'), [workspace]), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

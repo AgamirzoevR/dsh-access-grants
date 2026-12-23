@@ -214,8 +214,13 @@ async function waitForReport(reportPath, child, timeoutMs) {
   const started = Date.now()
   while (Date.now() - started < timeoutMs) {
     if (await exists(reportPath)) {
-      await new Promise(resolve => setTimeout(resolve, 250))
-      return JSON.parse(await readFile(reportPath, 'utf8'))
+      try {
+        const parsed = JSON.parse(await readFile(reportPath, 'utf8'))
+        await new Promise(resolve => setTimeout(resolve, 200))
+        return parsed
+      } catch {
+        // The writer may still be replacing the report; retry until timeout.
+      }
     }
     if (child.exitCode !== null) {
       throw new Error(`DSH exited early with code ${String(child.exitCode)}`)

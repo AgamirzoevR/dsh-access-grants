@@ -9,22 +9,15 @@
 
 import { createHash } from 'node:crypto'
 import {
-  closeSync,
-  fsyncSync,
   lstatSync,
-  mkdirSync,
-  openSync,
   readFileSync,
   realpathSync,
-  renameSync,
   statSync,
-  unlinkSync,
   unwatchFile,
   watchFile,
-  writeSync,
-  chmodSync,
 } from 'node:fs'
 import path from 'node:path'
+import { writeAtomicFile } from './atomic-file.ts'
 import {
   MAX_POLICY_TEXT_LENGTH,
   parsePolicyJson,
@@ -122,6 +115,17 @@ export function isInsideRoot(root: string, target: string): boolean {
   if (relative === '..') return false
   if (relative.startsWith(`..${path.sep}`)) return false
   return !path.isAbsolute(relative)
+}
+
+/** Whether a path (lexical or resolved) lies inside any workspace root. */
+export function isPathInsideAnyRoot(target: string, roots: readonly string[]): boolean {
+  const lexicalTarget = path.resolve(target)
+  const realTarget = realpathLoose(target)
+  for (const root of roots) {
+    if (isInsideRoot(root, lexicalTarget)) return true
+    if (isInsideRoot(realpathLoose(root), realTarget)) return true
+  }
+  return false
 }
 
 export function realpathLoose(target: string): string {
@@ -227,7 +231,6 @@ export class PolicyManager {
     if (!safety.ok) return this.failSave(safety.error, at)
 
     try {
-      mkdirSync(this.allowedDir, { recursive: true })
       const existing = this.lstatIfExists()
       if (existing !== undefined && existing.isSymbolicLink()) {
         return this.failSave({ code: 'policy.symlink', message: 'Policy path must not be a symbolic link' }, at)
@@ -266,8 +269,8 @@ export class PolicyManager {
     return this.configuredPath
   }
 
-  /** Whether a workspace directory contains the policy or configured data paths. */
-  isPathInsideDirectory(directory: string): boolean {
+  /** Whether a workspace directory contains the configured policy path. */
+  isPolicyInsideDirectory(directory: string): boolean {
     const realDirectory = realpathLoose(directory)
     const roots = [directory, realDirectory]
     const targets = [this.configuredPath, realpathLoose(this.configuredPath)]
@@ -417,26 +420,13 @@ export class PolicyManager {
       return { ok: false, error: { code: 'policy.path_invalid', message: 'Policy path must be absolute' } }
     }
     const roots = this.workspaceRoots()
-    const lexicalRoots = roots.map(root => path.resolve(root))
     const realRoots = roots.map(root => realpathLoose(root))
     const realAllowedDir = realpathLoose(this.allowedDir)
     const realTarget = path.join(realAllowedDir, path.basename(this.configuredPath))
 
-    const checkWorkspace = (): PolicyHostError | null => {
-      for (const root of lexicalRoots) {
-        if (isInsideRoot(root, this.configuredPath)) {
-          return { code: 'policy.path_in_workspace', message: 'Policy path must not be inside a workspace' }
-        }
-      }
-      for (const root of realRoots) {
-        if (isInsideRoot(root, realTarget)) {
-          return { code: 'policy.path_in_workspace', message: 'Policy path must not be inside a workspace' }
-        }
-      }
-      return null
+    if (isPathInsideAnyRoot(this.configuredPath, roots) || isPathInsideAnyRoot(realTarget, realRoots)) {
+      return { ok: false, error: { code: 'policy.path_in_workspace', message: 'Policy path must not be inside a workspace' } }
     }
-    const workspaceError = checkWorkspace()
-    if (workspaceError !== null) return { ok: false, error: workspaceError }
 
     const existing = this.lstatIfExists()
     if (existing?.isSymbolicLink()) {
@@ -499,34 +489,5 @@ export class PolicyManager {
 
   private failSave(error: PolicyHostError, at: number): PolicyLoadFailure {
     return this.failLoad(error, 'save', at)
-  }
-}
-
-function writeAtomicFile(target: string, content: string): void {
-  const directory = path.dirname(target)
-  const temp = path.join(directory, `.${path.basename(target)}.${String(process.pid)}.${Date.now()}.tmp`)
-  let fd: number | undefined
-  try {
-    fd = openSync(temp, 'wx', 0o600)
-    writeSync(fd, content, undefined, 'utf8')
-    try {
-      fsyncSync(fd)
-    } catch {
-      // Durability sync may be unsupported on some filesystems; rename still atomic.
-    }
-    closeSync(fd)
-    fd = undefined
-    renameSync(temp, target)
-    try {
-      chmodSync(target, 0o600)
-    } catch {
-      // Best effort on platforms without POSIX permissions (Windows).
-    }
-  } catch (error: unknown) {
-    if (fd !== undefined) {
-      try { closeSync(fd) } catch { /* ignore */ }
-    }
-    try { unlinkSync(temp) } catch { /* ignore */ }
-    throw error
   }
 }

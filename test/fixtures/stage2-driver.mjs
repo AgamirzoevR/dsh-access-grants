@@ -9,7 +9,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 export const name = 'stage2-driver'
@@ -45,7 +45,9 @@ function summarizeResult(result) {
 }
 
 async function writeReport(reportPath, report) {
-  await writeFile(reportPath, JSON.stringify(report, null, 2), 'utf8')
+  const temp = `${reportPath}.${String(process.pid)}.tmp`
+  await writeFile(temp, JSON.stringify(report, null, 2), 'utf8')
+  await rename(temp, reportPath)
 }
 
 function chooseLabel(question, choice) {
@@ -433,10 +435,11 @@ async function run(ctx, reportPath, control) {
         })
         assert(issued.ok === true, `issueGrant failed: ${JSON.stringify(issued)}`)
         control.enableAnswerer(false)
-        const rootExec = await callTool(rootAgent, 'ag_exec', { command: 'echo root' })
-        expectSuccess(rootExec, 'ag_exec', 'root exec')
+        // The root grant is still unused; the child must not inherit it.
         const childExec = await callTool(childHandle.agent, 'ag_exec', { command: 'echo child' })
         expectDenied(childExec, 'DELEGATED_CALLER', 'child exec')
+        const rootExec = await callTool(rootAgent, 'ag_exec', { command: 'echo root' })
+        expectSuccess(rootExec, 'ag_exec', 'root exec')
         return { grantId: issued.grant.id }
       })
 
@@ -461,6 +464,9 @@ async function run(ctx, reportPath, control) {
         assert(validValidation.ok === true && validValidation.hash.startsWith('sha256:'), `unexpected validation: ${JSON.stringify(validValidation)}`)
         const invalidSave = await remoteRequest('savePolicy', { text: '{broken' })
         assert(invalidSave.ok === false, 'invalid save must fail')
+        control.enableAnswerer(false)
+        const stillAllowed = await callTool(rootAgent, 'ag_read', { file_path: 'src/app.ts' })
+        expectSuccess(stillAllowed, 'ag_read', 'old policy after invalid save')
         const extraField = await remoteRequest('savePolicy', { text: validText, path: 'C:/evil.json' })
         assert(extraField.ok === false && extraField.code === 'invalid_arguments', `unknown wire field must fail: ${JSON.stringify(extraField)}`)
         const saved = await remoteRequest('savePolicy', { text: validText })
