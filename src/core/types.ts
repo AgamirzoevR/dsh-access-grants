@@ -158,17 +158,15 @@ export type SettingsValidationCode =
   | 'string.empty'
   | 'string.too_long'
 
+/** Raw call capability; the core validates and normalizes its paths. */
 export interface CapabilityRequest {
   readonly tool: string
   readonly effect: ToolEffect
   readonly paths: readonly string[]
 }
 
-export interface GrantCapability {
-  readonly tool: string
-  readonly effect: ToolEffect
-  readonly paths: readonly string[]
-}
+/** Normalized capability snapshot stored in a grant (same shape, canonical paths). */
+export type GrantCapability = CapabilityRequest
 
 export interface AgentSubject {
   readonly role: AgentRole

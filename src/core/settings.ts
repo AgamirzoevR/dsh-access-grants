@@ -6,6 +6,8 @@
  * issue is fail-closed at the evaluator boundary.
  */
 
+import { actualType, hasValue, isControlFree, isPlainObject, preview } from './guards.ts'
+import { MAX_SESSION_ID_LENGTH, MAX_SESSION_TIGHTENINGS } from './limits.ts'
 import { ACTION_STRICTNESS, isAction, isValidRuleId } from './policy.ts'
 import type {
   Policy,
@@ -15,34 +17,8 @@ import type {
   ValidationParams,
 } from './types.ts'
 
-const MAX_SESSION_TIGHTENINGS = 256
-
 const SETTINGS_FIELDS: ReadonlySet<string> = new Set(['sessionId', 'profileId', 'tightenings'])
 const TIGHTENING_FIELDS: ReadonlySet<string> = new Set(['ruleId', 'action'])
-
-type PlainObject = Record<string, unknown>
-
-function isPlainObject(value: unknown): value is PlainObject {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function hasValue(obj: PlainObject, key: string): boolean {
-  return Object.hasOwn(obj, key) && obj[key] !== undefined
-}
-
-function actualType(value: unknown): string {
-  if (value === null) return 'null'
-  if (Array.isArray(value)) return 'array'
-  return typeof value
-}
-
-function isControlFree(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index)
-    if (code < 0x20 || code === 0x7f) return false
-  }
-  return true
-}
 
 function addIssue(
   issues: ValidationIssue<SettingsValidationCode>[],
@@ -84,7 +60,11 @@ export function validateSessionSettings(
       expected: 'string',
       actual: actualType(raw.sessionId),
     })
-  } else if (raw.sessionId.length === 0 || raw.sessionId.length > 256 || !isControlFree(raw.sessionId)) {
+  } else if (
+    raw.sessionId.length === 0
+    || raw.sessionId.length > MAX_SESSION_ID_LENGTH
+    || !isControlFree(raw.sessionId)
+  ) {
     addIssue(issues, '$.sessionId', 'settings.session_invalid', 'Invalid sessionId')
   }
 
@@ -95,8 +75,8 @@ export function validateSessionSettings(
         actual: actualType(raw.profileId),
       })
     } else if (!policy.sessionProfiles.some(profile => profile.id === raw.profileId)) {
-      addIssue(issues, '$.profileId', 'settings.profile_unknown', `Unknown session profile "${raw.profileId}"`, {
-        profileId: raw.profileId.slice(0, 64),
+      addIssue(issues, '$.profileId', 'settings.profile_unknown', `Unknown session profile "${preview(raw.profileId)}"`, {
+        profileId: preview(raw.profileId),
       })
     }
   }
@@ -147,8 +127,8 @@ export function validateSessionSettings(
             actual: actualType(item.ruleId),
           })
         } else if (!isValidRuleId(item.ruleId)) {
-          addIssue(issues, `${base}.ruleId`, 'settings.rule_id_invalid', `Invalid rule id "${item.ruleId.slice(0, 64)}"`, {
-            value: item.ruleId.slice(0, 64),
+          addIssue(issues, `${base}.ruleId`, 'settings.rule_id_invalid', `Invalid rule id "${preview(item.ruleId)}"`, {
+            value: preview(item.ruleId),
           })
         } else {
           const policyRule = policy.rules.find(rule => rule.id === item.ruleId)
@@ -176,8 +156,8 @@ export function validateSessionSettings(
             actual: actualType(item.action),
           })
         } else if (!isAction(item.action)) {
-          addIssue(issues, `${base}.action`, 'action.invalid', `Invalid action "${item.action.slice(0, 64)}"`, {
-            value: item.action.slice(0, 64),
+          addIssue(issues, `${base}.action`, 'action.invalid', `Invalid action "${preview(item.action)}"`, {
+            value: preview(item.action),
           })
         } else {
           action = item.action

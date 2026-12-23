@@ -6,8 +6,28 @@
  * field-addressed issues with stable English codes and localization params.
  */
 
+import { actualType, hasValue, isPlainObject, preview, type PlainObject } from './guards.ts'
+import {
+  MAX_AGENTS_PER_MATCH,
+  MAX_EFFECTS_PER_MATCH,
+  MAX_GRANT_TTLS,
+  MAX_PATHS_PER_MATCH,
+  MAX_POLICY_TEXT_LENGTH,
+  MAX_PRESET_LENGTH,
+  MAX_PROFILE_ID_LENGTH,
+  MAX_PROFILES,
+  MAX_PROFILE_RULES,
+  MAX_RULE_ID_LENGTH,
+  MAX_RULES,
+  MAX_TENANT_ID_LENGTH,
+  MAX_TITLE_LENGTH,
+  MAX_TOOLS_PER_MATCH,
+  MAX_TOOL_NAME_LENGTH,
+  MAX_TTL_MS,
+  MAX_USES,
+} from './limits.ts'
 import { compileGlob } from './path.ts'
-import { MAX_TTL_MS, parseDurationMs } from './duration.ts'
+import { parseDurationMs } from './duration.ts'
 import type {
   Action,
   AgentSelector,
@@ -26,22 +46,22 @@ import type {
 } from './types.ts'
 
 export const POLICY_LIMITS = {
-  maxTextLength: 262144,
-  maxRules: 256,
-  maxProfiles: 64,
-  maxProfileRules: 256,
-  maxTools: 64,
-  maxEffects: 5,
-  maxPaths: 64,
-  maxAgents: 32,
-  maxGrantTtls: 8,
-  maxUses: 1_000_000,
+  maxTextLength: MAX_POLICY_TEXT_LENGTH,
+  maxRules: MAX_RULES,
+  maxProfiles: MAX_PROFILES,
+  maxProfileRules: MAX_PROFILE_RULES,
+  maxTools: MAX_TOOLS_PER_MATCH,
+  maxEffects: MAX_EFFECTS_PER_MATCH,
+  maxPaths: MAX_PATHS_PER_MATCH,
+  maxAgents: MAX_AGENTS_PER_MATCH,
+  maxGrantTtls: MAX_GRANT_TTLS,
+  maxUses: MAX_USES,
   maxTtlMs: MAX_TTL_MS,
-  maxRuleIdLength: 64,
-  maxProfileIdLength: 64,
-  maxTenantIdLength: 128,
-  maxToolNameLength: 128,
-  maxTitleLength: 256,
+  maxRuleIdLength: MAX_RULE_ID_LENGTH,
+  maxProfileIdLength: MAX_PROFILE_ID_LENGTH,
+  maxTenantIdLength: MAX_TENANT_ID_LENGTH,
+  maxToolNameLength: MAX_TOOL_NAME_LENGTH,
+  maxTitleLength: MAX_TITLE_LENGTH,
 } as const
 
 export const ACTION_STRICTNESS: Readonly<Record<Action, number>> = {
@@ -54,12 +74,11 @@ const ACTIONS: ReadonlySet<string> = new Set(['allow', 'ask', 'deny'])
 const POLICY_EFFECTS: ReadonlySet<string> = new Set(['read', 'write', 'delete', 'execute', 'network'])
 const GRANT_SCOPES: ReadonlySet<string> = new Set(['call', 'rule'])
 
-const TENANT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
-const RULE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
-const TOOL_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
-const PRESET_SELECTOR_PATTERN = /^preset:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
-
-type PlainObject = Record<string, unknown>
+const TENANT_ID_PATTERN = new RegExp(`^[A-Za-z0-9][A-Za-z0-9._-]{0,${MAX_TENANT_ID_LENGTH - 1}}$`)
+const RULE_ID_PATTERN = new RegExp(`^[A-Za-z0-9][A-Za-z0-9._-]{0,${MAX_RULE_ID_LENGTH - 1}}$`)
+const PROFILE_ID_PATTERN = new RegExp(`^[A-Za-z0-9][A-Za-z0-9._-]{0,${MAX_PROFILE_ID_LENGTH - 1}}$`)
+const TOOL_NAME_PATTERN = new RegExp(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,${MAX_TOOL_NAME_LENGTH - 1}}$`)
+const PRESET_SELECTOR_PATTERN = new RegExp(`^preset:[A-Za-z0-9][A-Za-z0-9._-]{0,${MAX_PRESET_LENGTH - 1}}$`)
 
 const ROOT_FIELDS: ReadonlySet<string> = new Set(['version', 'tenantId', 'defaultAction', 'rules', 'sessionProfiles'])
 const RULE_FIELDS: ReadonlySet<string> = new Set(['id', 'match', 'action', 'grant'])
@@ -92,28 +111,6 @@ export function isValidAgentSelector(value: unknown): value is AgentSelector {
 
 export function isValidToolName(value: unknown): value is string {
   return typeof value === 'string' && TOOL_NAME_PATTERN.test(value)
-}
-
-function isPlainObject(value: unknown): value is PlainObject {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function hasValue(obj: PlainObject, key: string): boolean {
-  return Object.hasOwn(obj, key) && obj[key] !== undefined
-}
-
-function actualType(value: unknown): string {
-  if (value === null) return 'null'
-  if (Array.isArray(value)) return 'array'
-  return typeof value
-}
-
-function preview(value: unknown): string {
-  let text: string
-  if (typeof value === 'string') text = value
-  else if (typeof value === 'number' || typeof value === 'boolean' || value === null) text = String(value)
-  else text = actualType(value)
-  return text.length > 64 ? `${text.slice(0, 61)}...` : text
 }
 
 function childPath(base: string, key: string): string {
@@ -801,7 +798,7 @@ function validateProfile(
       actual: actualType(raw.id),
     })
     ok = false
-  } else if (!RULE_ID_PATTERN.test(raw.id)) {
+  } else if (!PROFILE_ID_PATTERN.test(raw.id)) {
     addIssue(issues, childPath(base, 'id'), 'profile.id_invalid', `Invalid profile id "${preview(raw.id)}"`, {
       value: preview(raw.id),
     })

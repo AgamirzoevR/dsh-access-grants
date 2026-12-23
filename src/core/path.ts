@@ -7,10 +7,12 @@
  * bounded by the explicit path/pattern limits below.
  */
 
+import { MAX_PATH_LENGTH, MAX_PATH_SEGMENTS, MAX_PATTERN_LENGTH } from './limits.ts'
+
 export const PATH_LIMITS = {
-  maxPathLength: 1024,
-  maxPathSegments: 128,
-  maxPatternLength: 512,
+  maxPathLength: MAX_PATH_LENGTH,
+  maxPathSegments: MAX_PATH_SEGMENTS,
+  maxPatternLength: MAX_PATTERN_LENGTH,
 } as const
 
 export type PathErrorCode =

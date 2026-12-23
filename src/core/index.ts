@@ -20,6 +20,13 @@ export {
 export { MAX_TTL_MS, parseDurationMs } from './duration.ts'
 
 export {
+  MAX_PATH_LENGTH,
+  MAX_PATH_SEGMENTS,
+  MAX_PATTERN_LENGTH,
+  MAX_POLICY_TEXT_LENGTH,
+} from './limits.ts'
+
+export {
   ACTION_STRICTNESS,
   POLICY_LIMITS,
   isAction,

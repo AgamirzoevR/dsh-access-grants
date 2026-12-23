@@ -7,6 +7,18 @@
  */
 
 import { parseDurationMs } from './duration.ts'
+import { hasValue, isControlFree, isPlainObject, type PlainObject } from './guards.ts'
+import {
+  MAX_GRANT_ID_LENGTH,
+  MAX_ISSUED_BY_LENGTH,
+  MAX_PATHS_PER_CAPABILITY,
+  MAX_POLICY_HASH_LENGTH,
+  MAX_REVOKE_REASON_LENGTH,
+  MAX_RULE_ID_LENGTH,
+  MAX_SESSION_ID_LENGTH,
+  MAX_TENANT_ID_LENGTH,
+  MAX_USES,
+} from './limits.ts'
 import { matchesGlob, normalizePath } from './path.ts'
 import { isValidRuleId, isValidTenantId, isValidToolName } from './policy.ts'
 import { matchesRuleCapability } from './rules.ts'
@@ -22,18 +34,18 @@ import type {
 } from './types.ts'
 
 export const GRANT_LIMITS = {
-  maxIdLength: 128,
-  maxTenantIdLength: 128,
-  maxSessionIdLength: 256,
-  maxRuleIdLength: 64,
-  maxPolicyHashLength: 256,
-  maxIssuedByLength: 128,
-  maxPaths: 64,
-  maxUses: 1_000_000,
-  maxRevokeReasonLength: 256,
+  maxIdLength: MAX_GRANT_ID_LENGTH,
+  maxTenantIdLength: MAX_TENANT_ID_LENGTH,
+  maxSessionIdLength: MAX_SESSION_ID_LENGTH,
+  maxRuleIdLength: MAX_RULE_ID_LENGTH,
+  maxPolicyHashLength: MAX_POLICY_HASH_LENGTH,
+  maxIssuedByLength: MAX_ISSUED_BY_LENGTH,
+  maxPaths: MAX_PATHS_PER_CAPABILITY,
+  maxUses: MAX_USES,
+  maxRevokeReasonLength: MAX_REVOKE_REASON_LENGTH,
 } as const
 
-const GRANT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+const GRANT_ID_PATTERN = new RegExp(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,${MAX_GRANT_ID_LENGTH - 1}}$`)
 const TOOL_EFFECTS: ReadonlySet<string> = new Set(['read', 'write', 'delete', 'execute', 'network', 'unknown'])
 const GRANT_SOURCES: ReadonlySet<string> = new Set(['approval', 'admin', 'policy'])
 const GRANT_SCOPES: ReadonlySet<string> = new Set(['call', 'rule'])
@@ -110,24 +122,6 @@ export type RevokeGrantResult =
   | { readonly ok: true; readonly grant: Grant }
   | { readonly ok: false; readonly code: 'grant_malformed' | 'revoke_time_invalid' | 'revoke_reason_invalid' }
 
-type PlainObject = Record<string, unknown>
-
-function isPlainObject(value: unknown): value is PlainObject {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function hasValue(obj: PlainObject, key: string): boolean {
-  return Object.hasOwn(obj, key) && obj[key] !== undefined
-}
-
-function isControlFree(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index)
-    if (code < 0x20 || code === 0x7f) return false
-  }
-  return true
-}
-
 function shapeError(code: GrantShapeErrorCode, path: string, message: string): GrantShapeResult {
   return { ok: false, code, path, message }
 }
@@ -139,7 +133,6 @@ function readStringField(
   options: {
     readonly maxLength: number
     readonly pattern?: RegExp
-    readonly allowEmpty?: boolean
   },
 ): { readonly ok: true; readonly value: string } | { readonly ok: false; readonly result: GrantShapeResult } {
   if (!hasValue(obj, key)) {
@@ -149,8 +142,7 @@ function readStringField(
   if (typeof value !== 'string') {
     return { ok: false, result: shapeError('grant.invalid_type', path, `Expected string for "${key}"`) }
   }
-  const allowEmpty = options.allowEmpty === true
-  if ((!allowEmpty && value.length === 0) || value.length > options.maxLength || !isControlFree(value)) {
+  if (value.length === 0 || value.length > options.maxLength || !isControlFree(value)) {
     return { ok: false, result: shapeError('grant.invalid_value', path, `Invalid value for "${key}"`) }
   }
   if (options.pattern !== undefined && !options.pattern.test(value)) {

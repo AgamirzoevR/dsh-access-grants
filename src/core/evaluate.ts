@@ -12,6 +12,8 @@ import {
   snapshotCapability,
   validateGrantShape,
 } from './grants.ts'
+import { hasValue, isControlFree, isPlainObject, type PlainObject } from './guards.ts'
+import { MAX_PRESET_LENGTH, MAX_SESSION_ID_LENGTH } from './limits.ts'
 import { ACTION_STRICTNESS, strictestAction, validatePolicy } from './policy.ts'
 import type { CompiledGlob } from './path.ts'
 import { compileRulePatternGlobs, matchesRuleBase, matchesRuleCapability } from './rules.ts'
@@ -33,8 +35,6 @@ import type {
   ValidationParams,
 } from './types.ts'
 
-type PlainObject = Record<string, unknown>
-
 const REQUEST_FIELDS: ReadonlySet<string> = new Set(['capability', 'agent', 'lineage'])
 const AGENT_FIELDS: ReadonlySet<string> = new Set(['role', 'sessionId', 'preset'])
 const LINEAGE_FIELDS: ReadonlySet<string> = new Set(['sessionId', 'origin', 'parentSession'])
@@ -47,22 +47,6 @@ interface Candidate {
   readonly source: 'rule' | 'default'
   readonly action: Action
   readonly ruleId?: string
-}
-
-function isPlainObject(value: unknown): value is PlainObject {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function hasValue(obj: PlainObject, key: string): boolean {
-  return Object.hasOwn(obj, key) && obj[key] !== undefined
-}
-
-function isControlFree(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index)
-    if (code < 0x20 || code === 0x7f) return false
-  }
-  return true
 }
 
 function compareStrings(first: string, second: string): number {
@@ -97,16 +81,16 @@ function errorDecision(
   }
 }
 
-function ruleReasonCode(action: Action): DecisionReasonCode {
-  if (action === 'allow') return 'rule_allow'
-  if (action === 'ask') return 'rule_ask'
-  return 'rule_deny'
+const RULE_REASON_CODE: Readonly<Record<Action, DecisionReasonCode>> = {
+  allow: 'rule_allow',
+  ask: 'rule_ask',
+  deny: 'rule_deny',
 }
 
-function defaultReasonCode(action: Action): DecisionReasonCode {
-  if (action === 'allow') return 'default_allow'
-  if (action === 'ask') return 'default_ask'
-  return 'default_deny'
+const DEFAULT_REASON_CODE: Readonly<Record<Action, DecisionReasonCode>> = {
+  allow: 'default_allow',
+  ask: 'default_ask',
+  deny: 'default_deny',
 }
 
 function prefersCandidate(candidate: Candidate, current: Candidate): boolean {
@@ -135,7 +119,7 @@ function chooseStrictest(candidates: readonly Candidate[]): Candidate {
 
 function validateRequest(
   rawRequest: unknown,
-): { readonly ok: true; readonly capability: GrantCapability; readonly agent: AgentSubject; readonly lineage: readonly LineageNode[] } | { readonly ok: false; readonly decision: Decision } {
+): { readonly ok: true; readonly capability: GrantCapability; readonly agent: AgentSubject; readonly ancestry: readonly string[] } | { readonly ok: false; readonly decision: Decision } {
   if (!isPlainObject(rawRequest)) {
     return { ok: false, decision: errorDecision('error_request_invalid', 'Tool request must be an object') }
   }
@@ -166,7 +150,7 @@ function validateRequest(
   if (
     typeof rawAgent.sessionId !== 'string'
     || rawAgent.sessionId.length === 0
-    || rawAgent.sessionId.length > 256
+    || rawAgent.sessionId.length > MAX_SESSION_ID_LENGTH
     || !isControlFree(rawAgent.sessionId)
   ) {
     return { ok: false, decision: errorDecision('error_request_invalid', 'Agent sessionId is invalid') }
@@ -176,7 +160,7 @@ function validateRequest(
     if (
       typeof rawAgent.preset !== 'string'
       || rawAgent.preset.length === 0
-      || rawAgent.preset.length > 64
+      || rawAgent.preset.length > MAX_PRESET_LENGTH
       || !isControlFree(rawAgent.preset)
     ) {
       return { ok: false, decision: errorDecision('error_request_invalid', 'Agent preset is invalid') }
@@ -211,17 +195,17 @@ function validateRequest(
     })
   }
 
-  const ancestry = resolveSubagentAncestry(agent, lineage)
-  if (!ancestry.ok) {
+  const ancestryResult = resolveSubagentAncestry(agent, lineage)
+  if (!ancestryResult.ok) {
     return {
       ok: false,
-      decision: errorDecision('error_lineage_invalid', ancestry.message, {
-        params: { lineage: ancestry.code },
+      decision: errorDecision('error_lineage_invalid', ancestryResult.message, {
+        params: { lineage: ancestryResult.code },
       }),
     }
   }
 
-  return { ok: true, capability: snapshot.capability, agent, lineage }
+  return { ok: true, capability: snapshot.capability, agent, ancestry: ancestryResult.sessionIds }
 }
 
 /**
@@ -265,13 +249,7 @@ function evaluateValidated(
 
   const requestResult = validateRequest(rawRequest)
   if (!requestResult.ok) return requestResult.decision
-  const { capability, agent } = requestResult
-  const ancestry = resolveSubagentAncestry(agent, requestResult.lineage)
-  if (!ancestry.ok) {
-    return errorDecision('error_lineage_invalid', ancestry.message, {
-      params: { lineage: ancestry.code },
-    })
-  }
+  const { capability, agent, ancestry } = requestResult
 
   if (!Array.isArray(rawGrants)) {
     return errorDecision('error_grants_invalid', 'Grants must be an array')
@@ -384,37 +362,39 @@ function evaluateValidated(
     if (uncovered) candidates.push({ source: 'default', action: fallbackAction })
   }
 
-  const outcome = chooseStrictest(candidates)
-  const baseReasonCode = outcome.source === 'rule'
-    ? ruleReasonCode(outcome.action)
-    : defaultReasonCode(outcome.action)
+  const policyOutcome = chooseStrictest(candidates)
+  const baseReasonCode = policyOutcome.source === 'rule'
+    ? RULE_REASON_CODE[policyOutcome.action]
+    : DEFAULT_REASON_CODE[policyOutcome.action]
 
   let explanation: string
-  if (outcome.source === 'rule' && outcome.ruleId !== undefined) {
-    const deciding = matchedRules.find(entry => entry.ruleId === outcome.ruleId)
-    const policyAction = deciding?.policyAction ?? outcome.action
-    explanation = `Rule "${outcome.ruleId}" (policy action: ${policyAction}) produced ${outcome.action} for ${formatCapability(capability)}`
+  if (policyOutcome.source === 'rule' && policyOutcome.ruleId !== undefined) {
+    const deciding = matchedRules.find(entry => entry.ruleId === policyOutcome.ruleId)
+    const policyAction = deciding?.policyAction ?? policyOutcome.action
+    explanation = `Rule "${policyOutcome.ruleId}" (policy action: ${policyAction}) produced ${policyOutcome.action} for ${formatCapability(capability)}`
   } else if (capability.effect === 'unknown' && effectiveDefault !== 'deny') {
     explanation = `Unknown tool effect requires an explicit tool-name rule; fail-closed deny applied instead of defaultAction "${effectiveDefault}" for ${formatCapability(capability)}`
   } else {
-    explanation = `No rule matched ${formatCapability(capability)}; defaultAction "${effectiveDefault}" produced ${outcome.action}`
+    explanation = `No rule matched ${formatCapability(capability)}; defaultAction "${effectiveDefault}" produced ${policyOutcome.action}`
   }
 
   const baseDecision: Decision = {
-    action: outcome.action,
-    source: outcome.source,
+    action: policyOutcome.action,
+    source: policyOutcome.source,
     reason: {
       code: baseReasonCode,
-      ...(outcome.source === 'rule' && outcome.ruleId !== undefined
-        ? { params: { ruleId: outcome.ruleId, action: outcome.action } }
+      ...(policyOutcome.source === 'rule' && policyOutcome.ruleId !== undefined
+        ? { params: { ruleId: policyOutcome.ruleId, action: policyOutcome.action } }
         : {}),
     },
-    ...(outcome.source === 'rule' && outcome.ruleId !== undefined ? { ruleId: outcome.ruleId } : {}),
+    ...(policyOutcome.source === 'rule' && policyOutcome.ruleId !== undefined
+      ? { ruleId: policyOutcome.ruleId }
+      : {}),
     matchedRules,
     explanation,
   }
 
-  if (outcome.action !== 'ask') return baseDecision
+  if (policyOutcome.action !== 'ask') return baseDecision
 
   const grantCandidates: Grant[] = []
   for (const rawGrant of rawGrants as readonly unknown[]) {
@@ -439,7 +419,7 @@ function evaluateValidated(
 
       if (grant.sessionId !== agent.sessionId) {
         if (agent.role !== 'subagent') continue
-        if (!ancestry.sessionIds.includes(grant.sessionId)) continue
+        if (!ancestry.includes(grant.sessionId)) continue
         if (!bounds.subagents) continue
       }
 

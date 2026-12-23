@@ -5,7 +5,9 @@
  * bound protects state and approval cards from unbounded wall-clock grants.
  */
 
-export const MAX_TTL_MS = 30 * 24 * 60 * 60 * 1000
+import { MAX_TTL_MS } from './limits.ts'
+
+export { MAX_TTL_MS }
 
 const DURATION_PATTERN = /^([1-9][0-9]{0,8})(ms|s|m|h|d)$/
 
