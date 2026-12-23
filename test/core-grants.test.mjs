@@ -88,6 +88,7 @@ test('snapshotCapability normalizes, deduplicates and sorts paths', () => {
 test('snapshotCapability fails closed on invalid input', () => {
   const cases = [
     [null, 'capability.not_object'],
+    [{ tool: 'read', effect: 'read', paths: [], extra: 1 }, 'capability.unknown_field'],
     [{ tool: '', effect: 'read', paths: [] }, 'capability.tool_invalid'],
     [{ tool: '*', effect: 'read', paths: [] }, 'capability.tool_invalid'],
     [{ tool: 1, effect: 'read', paths: [] }, 'capability.tool_invalid'],
@@ -137,6 +138,7 @@ test('validateGrantShape rejects malformed grants with precise codes', () => {
     [baseGrant({ capability: { tool: 'edit', effect: 'write', paths: 'src/a' } }), 'grant.invalid_value', '$.capability.paths'],
     [baseGrant({ capability: { tool: 'edit', effect: 'write', paths: ['src//a.ts'] } }), 'grant.invalid_value', '$.capability.paths[0]'],
     [baseGrant({ capability: { tool: 'edit', effect: 'write', paths: ['src/a.ts', 'src/a.ts'] } }), 'grant.invalid_value', '$.capability.paths[1]'],
+    [baseGrant({ capability: { tool: 'edit', effect: 'write', paths: ['src/b.ts', 'src/a.ts'] } }), 'grant.invalid_value', '$.capability.paths[1]'],
     [baseGrant({ ttl: '0m' }), 'grant.invalid_value', '$.ttl'],
     [baseGrant({ ttl: 'session' }), 'grant.expiry_mismatch', '$.expiresAt'],
     [baseGrant({ ttl: '15m', expiresAt: null }), 'grant.expiry_mismatch', '$.expiresAt'],
@@ -323,6 +325,7 @@ test('grantCoversCapability handles call and rule scopes', () => {
   assert.equal(grantCoversCapability(callGrant, { tool: 'edit', effect: 'write', paths: ['src/a.ts'] }), true);
   assert.equal(grantCoversCapability(callGrant, { tool: 'edit', effect: 'write', paths: ['./src//b.ts'] }), true);
   assert.equal(grantCoversCapability(callGrant, { tool: 'edit', effect: 'write', paths: ['src/c.ts'] }), false);
+  assert.equal(grantCoversCapability(callGrant, { tool: 'edit', effect: 'write', paths: [] }), false);
   assert.equal(grantCoversCapability(callGrant, { tool: 'edit', effect: 'write', paths: ['../src/a.ts'] }), false);
   assert.equal(grantCoversCapability(callGrant, { tool: 'read', effect: 'write', paths: ['src/a.ts'] }), false);
   assert.equal(grantCoversCapability(callGrant, { tool: 'edit', effect: 'read', paths: ['src/a.ts'] }), false);
@@ -343,6 +346,8 @@ test('grantCoversCapability handles call and rule scopes', () => {
   assert.equal(grantCoversCapability(ruleGrant, { tool: 'edit', effect: 'write', paths: ['src/other.ts'] }, undefined, agent), false);
   assert.equal(grantCoversCapability(ruleGrant, { tool: 'edit', effect: 'write', paths: ['src/other.ts'] }, rule, undefined), false);
   assert.equal(grantCoversCapability(ruleGrant, { tool: 'edit', effect: 'write', paths: ['src/other.ts'] }, baseRule({ id: 'other' }), agent), false);
+  const tooWideGrant = baseGrant({ scope: 'rule', capability: { tool: 'edit', effect: 'write', paths: ['docs/x.md'] } });
+  assert.equal(grantCoversCapability(tooWideGrant, { tool: 'edit', effect: 'write', paths: ['src/a.ts'] }, rule, agent), false);
   assert.equal(grantCoversCapability(null, { tool: 'edit', effect: 'write', paths: [] }), false);
 });
 

@@ -76,6 +76,7 @@ export type GrantShapeResult =
 
 export type SnapshotErrorCode =
   | 'capability.not_object'
+  | 'capability.unknown_field'
   | 'capability.tool_invalid'
   | 'capability.effect_invalid'
   | 'capability.paths_invalid'
@@ -195,6 +196,7 @@ function validateCapabilityShape(raw: unknown, base: string): { readonly ok: tru
   }
   const paths: string[] = []
   const seen = new Set<string>()
+  let previous: string | undefined
   for (let index = 0; index < raw.paths.length; index += 1) {
     const item = raw.paths[index]
     const itemPath = `${base}.paths[${index}]`
@@ -208,7 +210,11 @@ function validateCapabilityShape(raw: unknown, base: string): { readonly ok: tru
     if (seen.has(item)) {
       return { ok: false, code: 'grant.invalid_value', path: itemPath, message: 'Duplicate capability path' }
     }
+    if (previous !== undefined && item < previous) {
+      return { ok: false, code: 'grant.invalid_value', path: itemPath, message: 'Capability paths must be sorted' }
+    }
     seen.add(item)
+    previous = item
     paths.push(item)
   }
   return {
@@ -403,6 +409,11 @@ export function validateGrantShape(raw: unknown): GrantShapeResult {
 export function snapshotCapability(raw: unknown): SnapshotResult {
   if (!isPlainObject(raw)) {
     return { ok: false, code: 'capability.not_object', message: 'Capability must be an object' }
+  }
+  for (const key of Object.keys(raw)) {
+    if (!CAPABILITY_FIELDS.has(key)) {
+      return { ok: false, code: 'capability.unknown_field', message: `Unknown capability field "${key}"` }
+    }
   }
   if (!isValidToolName(raw.tool)) {
     return { ok: false, code: 'capability.tool_invalid', message: 'Invalid capability tool' }
@@ -602,11 +613,13 @@ export function grantCoversCapability(
   if (validGrant.scope === 'call') {
     if (validGrant.capability.tool !== request.capability.tool) return false
     if (validGrant.capability.effect !== request.capability.effect) return false
+    if (validGrant.capability.paths.length === 0) return request.capability.paths.length === 0
+    if (request.capability.paths.length === 0) return false
     const snapshotPaths = new Set(validGrant.capability.paths)
     return request.capability.paths.every(path => snapshotPaths.has(path))
   }
   if (rule === undefined || agent === undefined) return false
   if (rule.id !== validGrant.ruleId) return false
-  if (rule.action !== 'ask' || rule.grant === undefined) return false
+  if (!checkGrantAgainstRule(validGrant, rule).ok) return false
   return matchesRuleCapability(rule, request.capability, agent)
 }
