@@ -7,7 +7,8 @@
 - `docs/SPEC.md` — спецификация, чек-листы и критерии приёмки этапов. Перед работой прочитай раздел 0 «Точка входа для новой сессии», раздел 5 «Этапы» и отчёт по текущему этапу; там же требования безопасности и сценарии приёмки (Приложение A).
 - `docs/PROGRESS.md` — статус этапов, отчёты и открытые вопросы. Обновляй его на диске в конце этапа.
 - `docs/SPIKE.md` — проверенные контракты DSH `0.3.0-rc.4` и `0.2.2-rc.1`, результаты runtime-spike и известные ограничения.
-- `docs/adr/` — принятые решения. Сборка и форма плагина: `docs/adr/0001-build-and-plugin-shape.md`.
+- `docs/GLOSSARY.md` — единый доменный словарь (EN-термины, русские эквиваленты).
+- `docs/adr/` — принятые решения. Сборка и форма плагина: `docs/adr/0001-build-and-plugin-shape.md`; семантика решений и слои политики: `0002-decision-semantics-and-policy-layers.md`; схема политики JSON v1 и матчер путей: `0003-policy-json-schema-v1.md`; модель гранта: `0004-grant-model.md`.
 - `src/dsh-types.ts`, `src/ambient.d.ts` — локальные структурные декларации используемых DSH/Cordis-контрактов (без установки DSH-пакетов).
 
 ## Правила работы
@@ -28,13 +29,14 @@
 - `src/index.ts` — host entry: function-plugin (`name`, `inject`, `apply`; без default export), owner-only Remote-сервис `accessGrants` (`TypertRemoteService` + `@Remote`, на Этапе 0 через SRC fallback), `tools/pre-execute`, `tools.guard`, `ctx.userQuestions.ask`, `settings.configure({ auto: false })`.
 - `src/client/index.ts` — browser entry (lazy-CJS): словари `en`/`ru`, header-chip в `conversation.session.header.actions`, страница в `settings.section`, ручной strict Remote-contribution для `ctx.remote.$mount`.
 - `src/identity.ts` — чистые функции идентичности агента (`origin === 'subagent'`, цепочка `parentSession`, защита от циклов и лимит предков).
-- `src/core/`, `src/host/`, `src/compat/` появятся на Этапах 1–4 (см. `docs/SPEC.md`, раздел 3).
+- `src/core/` — чистое ядро Этапа 1 (без Node/DSH, I/O и часов): `types.ts`, `policy.ts` (JSON v1 валидатор/`parsePolicyJson`), `path.ts` (нормализация и безопасный glob-матчер), `duration.ts`, `agents.ts` (селекторы агентов и Lineage субагентов), `rules.ts`, `grants.ts` (снимок capability, форма/статус/TTL/uses/отзыв, «не шире правила», покрытие), `settings.ts` (`validateSessionSettings`), `evaluate.ts` (`evaluate(policy, request, grants, sessionSettings, now)`), `index.ts` (публичный интерфейс). Автономность проверяется `npm run check:core` (`scripts/check-core-autonomy.mjs`).
+- `src/host/`, `src/compat/` появятся на Этапах 2–4 (см. `docs/SPEC.md`, раздел 3).
 
 ## Команды
 
-- `npm run check` — полный гейт: `typecheck` + `test` + `build` + `check:zero-deps` + `check:banned-apis`.
+- `npm run check` — полный гейт: `typecheck` + `test` + `build` + `check:zero-deps` + `check:banned-apis` + `check:core`.
 - `npm run typecheck` / `npm test` / `npm run build` / `npm run clean`.
-- `npm run check:zero-deps` / `npm run check:banned-apis`.
+- `npm run check:zero-deps` / `npm run check:banned-apis` / `npm run check:core`.
 - `npm run verify:dsh` — реальная композиция на локальном DSH `0.3.0-rc.4` (требует `npm run build`; путь к CLI переопределяется `DSH_CLI`, по умолчанию `C:\Users\user\AppData\Local\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`).
 - Тесты — `node --test test/*.test.mjs`; чистые TS-модули можно импортировать из `test/*.test.mjs` напрямую (Node 24+ type stripping).
 
