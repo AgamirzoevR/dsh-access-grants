@@ -116,7 +116,7 @@ function samePath(first: string, second: string): boolean {
     : normalizedFirst === normalizedSecond
 }
 
-function isInsideRoot(root: string, target: string): boolean {
+export function isInsideRoot(root: string, target: string): boolean {
   const relative = path.relative(path.resolve(root), path.resolve(target))
   if (relative === '') return true
   if (relative === '..') return false
@@ -124,7 +124,7 @@ function isInsideRoot(root: string, target: string): boolean {
   return !path.isAbsolute(relative)
 }
 
-function realpathLoose(target: string): string {
+export function realpathLoose(target: string): string {
   let current = path.resolve(target)
   const tail: string[] = []
   for (;;) {
