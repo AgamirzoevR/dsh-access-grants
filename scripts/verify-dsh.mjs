@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /**
- * Stage 0 real-composition check against the locally installed DSH 0.3.0-rc.4.
+ * Stage 2 real-composition check against the locally installed DSH 0.3.0-rc.4.
  *
- * Prepares an isolated DSH_HOME with a temporary web profile that loads this
- * package plus a test driver, boots the real DSH web process, waits for the
- * driver's JSON report, and cleans up the process and temporary directory.
+ * Runs isolated DSH web processes with a temporary profile that loads this
+ * package plus a test driver. Scenarios cover the full host contour: allow/
+ * deny/ask, approval grants and revocation, TTL/uses, restart/resume, subagent
+ * inheritance, session settings, owner-only Remote, headless no-answerer,
+ * corrupt policy recovery and rejection of a policy inside the workspace.
  */
 
 import { spawn, spawnSync } from 'node:child_process'
@@ -34,6 +36,44 @@ async function exists(target) {
   }
 }
 
+function validPolicy() {
+  return {
+    version: 1,
+    tenantId: 'acme',
+    defaultAction: 'deny',
+    rules: [
+      { id: 'allow-read', match: { tools: ['ag_read'], paths: ['src/**'] }, action: 'allow' },
+      { id: 'deny-secrets', match: { paths: ['**/.env'] }, action: 'deny' },
+      {
+        id: 'ask-edit',
+        match: { tools: ['ag_edit'], paths: ['src/**'] },
+        action: 'ask',
+        grant: {
+          ttl: ['200ms', '15m', 'session'],
+          maxTtl: '1h',
+          maxUses: 2,
+          subagents: true,
+          scopes: ['call', 'rule'],
+        },
+      },
+      {
+        id: 'ask-exec',
+        match: { tools: ['ag_exec'] },
+        action: 'ask',
+        grant: { ttl: ['15m'], maxUses: 1, subagents: false, agents: ['main'] },
+      },
+      { id: 'echo-allow', match: { tools: ['ag_echo'] }, action: 'allow' },
+    ],
+    sessionProfiles: [
+      {
+        id: 'strict',
+        title: { en: 'Strict', ru: 'Строгий' },
+        rules: [{ ruleId: 'allow-read', action: 'ask' }],
+      },
+    ],
+  }
+}
+
 async function linkOrCopyPackage(source, destination) {
   await mkdir(path.dirname(destination), { recursive: true })
   try {
@@ -47,7 +87,7 @@ async function linkOrCopyPackage(source, destination) {
   }
 }
 
-async function prepareHarness() {
+async function prepareHarness(scenario, options = {}) {
   const dshCli = process.env.DSH_CLI ?? defaultDsh
   if (!(await exists(dshCli))) {
     throw new Error(`DSH CLI not found at ${dshCli}; set DSH_CLI to the local dsh.cmd path`)
@@ -56,21 +96,34 @@ async function prepareHarness() {
     throw new Error('lib/ is missing; run `npm run build` before `npm run verify:dsh`')
   }
 
-  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-stage0-'))
+  const root = await mkdtemp(path.join(os.tmpdir(), `dsh-stage2-${scenario}-`))
   const home = path.join(root, 'home')
   const workspace = path.join(root, 'workspace')
-  const profileDir = path.join(home, 'profiles', 'stage0')
-  const driverDir = path.join(root, 'stage0-driver')
+  const policyDir = path.join(root, 'policy')
+  const dataDir = path.join(root, 'data')
+  const profileDir = path.join(home, 'profiles', 'stage2')
+  const driverDir = path.join(root, 'stage2-driver')
   const reportPath = path.join(root, 'report.json')
+  const validPolicyPath = path.join(root, 'valid-policy.json')
+  const policyPath = scenario === 'workspace-policy'
+    ? path.join(workspace, 'policy.json')
+    : path.join(policyDir, 'policy.json')
 
   await mkdir(path.join(profileDir, 'node_modules'), { recursive: true })
   await mkdir(workspace, { recursive: true })
+  await mkdir(policyDir, { recursive: true })
   await mkdir(driverDir, { recursive: true })
+  await writeFile(validPolicyPath, `${JSON.stringify(validPolicy(), null, 2)}\n`, 'utf8')
+  if (scenario === 'bad-policy') {
+    await writeFile(policyPath, '{"version": 1, "tenantId": "acme", "rules": [', 'utf8')
+  } else {
+    await writeFile(policyPath, `${JSON.stringify(validPolicy(), null, 2)}\n`, 'utf8')
+  }
 
   await linkOrCopyPackage(projectRoot, path.join(profileDir, 'node_modules', 'dsh-access-grants'))
 
   await writeFile(path.join(profileDir, 'package.json'), `${JSON.stringify({
-    name: 'dsh-profile-stage0',
+    name: 'dsh-profile-stage2',
     private: true,
     dependencies: { 'dsh-access-grants': `file:${projectRoot.replaceAll('\\', '/')}` },
     dsh: {
@@ -83,25 +136,43 @@ async function prepareHarness() {
   await writeFile(path.join(profileDir, 'cordis.yml'), '[]\n', 'utf8')
 
   await writeFile(path.join(driverDir, 'package.json'), `${JSON.stringify({
-    name: 'stage0-driver',
+    name: 'stage2-driver',
     private: true,
     type: 'module',
     main: 'index.mjs',
     exports: { '.': './index.mjs' },
   }, null, 2)}\n`, 'utf8')
-  await cp(path.join(projectRoot, 'test', 'fixtures', 'stage0-driver.mjs'), path.join(driverDir, 'index.mjs'))
+  await cp(path.join(projectRoot, 'test', 'fixtures', 'stage2-driver.mjs'), path.join(driverDir, 'index.mjs'))
   const driverUrl = pathToFileURL(path.join(driverDir, 'index.mjs')).href
 
+  const configLines = [
+    `        tenantId: ${JSON.stringify('acme')}`,
+    `        policyPath: ${JSON.stringify(policyPath)}`,
+    `        dataDir: ${JSON.stringify(dataDir)}`,
+    `        locale: ${JSON.stringify('en')}`,
+    '        autoReloadPolicy: false',
+    '        allowPolicyEdit: true',
+    '        askGraceMs: 250',
+    '        expirySweepIntervalMs: 60000',
+    '        workspaceRoots:',
+    `          - ${JSON.stringify(workspace)}`,
+  ]
   await writeFile(path.join(profileDir, 'cordis.patch.yml'), [
     '- insert:',
     '    - id: access-grants',
     '      name: dsh-access-grants',
-    '    - id: stage0-driver',
+    '      config:',
+    ...configLines,
+    '    - id: stage2-driver',
     `      name: ${JSON.stringify(driverUrl)}`,
     '',
   ].join('\n'), 'utf8')
 
-  return { dshCli, root, home, workspace, profileDir, reportPath }
+  return {
+    dshCli, root, home, workspace, policyDir, dataDir, profileDir, reportPath,
+    validPolicyPath, policyPath, scenario,
+    keepTemp: options.keepTemp === true,
+  }
 }
 
 function dshLaunch(dshCli) {
@@ -143,7 +214,7 @@ async function waitForReport(reportPath, child, timeoutMs) {
   const started = Date.now()
   while (Date.now() - started < timeoutMs) {
     if (await exists(reportPath)) {
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await new Promise(resolve => setTimeout(resolve, 250))
       return JSON.parse(await readFile(reportPath, 'utf8'))
     }
     if (child.exitCode !== null) {
@@ -154,42 +225,139 @@ async function waitForReport(reportPath, child, timeoutMs) {
   throw new Error(`timed out after ${String(timeoutMs)}ms waiting for ${reportPath}`)
 }
 
-/**
- * Run the Stage 0 real DSH composition check.
- * @returns {Promise<{ ok: boolean, report: object, stdout: string, stderr: string, root: string }>}
- */
-export async function verifyDsh(options = {}) {
-  const harness = await prepareHarness()
+async function runPhase(harness, envExtra = {}, options = {}) {
+  await rm(harness.reportPath, { force: true })
   const env = {
     ...process.env,
     DSH_HOME: harness.home,
-    STAGE0_REPORT: harness.reportPath,
-    STAGE0_WORKSPACE: harness.workspace,
+    STAGE2_REPORT: harness.reportPath,
+    STAGE2_WORKSPACE: harness.workspace,
+    STAGE2_SCENARIO: harness.scenario,
+    STAGE2_VALID_POLICY: harness.validPolicyPath,
+    ...envExtra,
   }
-  // Avoid resolving a user profile or interactive browser handoff.
-  env.DSH_HOME = harness.home
-
-  const child = spawnDsh(harness.dshCli, ['--profile', 'stage0', '--no-open', '--port', '0'], env)
+  const child = spawnDsh(harness.dshCli, ['--profile', 'stage2', '--no-open', '--port', '0'], env)
   let stdout = ''
   let stderr = ''
   child.stdout?.setEncoding('utf8')
   child.stderr?.setEncoding('utf8')
   child.stdout?.on('data', (chunk) => { stdout += chunk })
   child.stderr?.on('data', (chunk) => { stderr += chunk })
-
   try {
     const report = await waitForReport(harness.reportPath, child, options.timeoutMs ?? 30000)
-    return { ok: report.ok === true, report, stdout, stderr, root: harness.root }
+    return { report, stdout, stderr }
   } catch (error) {
     const detail = new Error(error instanceof Error ? error.message : String(error))
     detail.stdout = stdout
     detail.stderr = stderr
-    detail.root = harness.root
     throw detail
   } finally {
     killTree(child)
-    await new Promise(resolve => setTimeout(resolve, 300))
-    if (!options.keepTemp) await rm(harness.root, { recursive: true, force: true })
+    await new Promise(resolve => setTimeout(resolve, 350))
+  }
+}
+
+function prefixChecks(checks, prefix) {
+  return (checks ?? []).map(check => ({ ...check, name: `${prefix}: ${check.name}` }))
+}
+
+async function runSimpleScenario(scenario, options) {
+  const harness = await prepareHarness(scenario, options)
+  try {
+    const phase = await runPhase(harness, {}, options)
+    return { report: phase.report, stdout: phase.stdout, stderr: phase.stderr, root: harness.root }
+  } finally {
+    if (!harness.keepTemp) await rm(harness.root, { recursive: true, force: true })
+  }
+}
+
+async function runMainAndResume(options) {
+  const harness = await prepareHarness('main', options)
+  let stdout = ''
+  let stderr = ''
+  try {
+    const main = await runPhase(harness, {}, options)
+    stdout += main.stdout
+    stderr += main.stderr
+    const checks = prefixChecks(main.report.checks, 'main')
+    let phases = [{ scenario: 'main', ok: main.report.ok === true, checks: main.report.checks ?? [], fatal: main.report.fatal ?? null }]
+    if (main.report.ok === true && typeof main.report.resumeSessionId === 'string') {
+      const resume = await runPhase(harness, {
+        STAGE2_SCENARIO: 'resume',
+        STAGE2_RESUME_SESSION_ID: main.report.resumeSessionId,
+      }, options)
+      stdout += resume.stdout
+      stderr += resume.stderr
+      checks.push(...prefixChecks(resume.report.checks, 'resume'))
+      phases.push({ scenario: 'resume', ok: resume.report.ok === true, checks: resume.report.checks ?? [], fatal: resume.report.fatal ?? null })
+      if (resume.report.ok !== true) {
+        phases[phases.length - 1].fatal = resume.report.fatal ?? 'resume scenario failed'
+      }
+    }
+    return {
+      report: {
+        ok: checks.length > 0 && checks.every(check => check.ok),
+        scenario: 'main+resume',
+        checks,
+        phases,
+      },
+      stdout,
+      stderr,
+      root: harness.root,
+    }
+  } finally {
+    if (!harness.keepTemp) await rm(harness.root, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Run all Stage 2 real DSH composition checks.
+ * @returns {Promise<{ ok: boolean, report: object, stdout: string, stderr: string }>}
+ */
+export async function verifyDsh(options = {}) {
+  const results = []
+  const run = async (label, fn) => {
+    try {
+      const result = await fn()
+      results.push({ label, ...result, ok: result.report.ok === true })
+    } catch (error) {
+      results.push({
+        label,
+        ok: false,
+        report: {
+          ok: false,
+          fatal: error instanceof Error ? (error.stack ?? error.message) : String(error),
+          checks: [],
+        },
+        stdout: error && typeof error === 'object' ? String(error.stdout ?? '') : '',
+        stderr: error && typeof error === 'object' ? String(error.stderr ?? '') : '',
+      })
+    }
+  }
+
+  await run('main+resume', () => runMainAndResume(options))
+  await run('bad-policy', () => runSimpleScenario('bad-policy', options))
+  await run('workspace-policy', () => runSimpleScenario('workspace-policy', options))
+
+  const checks = results.flatMap(result => prefixChecks(result.report.checks ?? [], result.label))
+  const phases = results.map(result => ({
+    scenario: result.label,
+    ok: result.ok,
+    fatal: result.report.fatal ?? null,
+    checks: result.report.checks ?? [],
+  }))
+  const stdout = results.map(result => result.stdout).filter(text => text.trim() !== '').join('\n')
+  const stderr = results.map(result => result.stderr).filter(text => text.trim() !== '').join('\n')
+  return {
+    ok: results.every(result => result.ok) && checks.length > 0 && checks.every(check => check.ok),
+    report: {
+      ok: results.every(result => result.ok) && checks.length > 0 && checks.every(check => check.ok),
+      scenario: 'stage2',
+      checks,
+      phases,
+    },
+    stdout,
+    stderr,
   }
 }
 
@@ -200,16 +368,14 @@ if (isMain()) {
       console.log(`${check.ok ? 'PASS' : 'FAIL'} ${check.name}`)
       if (!check.ok) console.log(`  ${check.error}`)
     }
-    if (result.report.fatal) console.log(`FATAL ${result.report.fatal}`)
+    for (const phase of result.report.phases ?? []) {
+      if (!phase.ok) console.log(`FATAL [${phase.scenario}] ${phase.fatal ?? 'scenario failed'}`)
+    }
     if (result.stderr.trim() !== '') console.log(`--- DSH stderr ---\n${result.stderr}`)
     console.log(`verify:dsh ${result.ok ? 'OK' : 'FAILED'}`)
     process.exitCode = result.ok ? 0 : 1
   } catch (error) {
     console.error(`verify:dsh failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
-    if (error && typeof error === 'object' && 'stdout' in error) {
-      console.error(`--- DSH stdout ---\n${String(error.stdout ?? '')}`)
-      console.error(`--- DSH stderr ---\n${String(error.stderr ?? '')}`)
-    }
     process.exitCode = 1
   }
 }
