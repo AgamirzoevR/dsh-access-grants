@@ -26,3 +26,9 @@ export function isValidSessionId(value: unknown): value is string {
 export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
+
+export function errorCodeOf(error: unknown): string {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return ''
+  const code = (error as { readonly code?: unknown }).code
+  return typeof code === 'string' ? code : String(code ?? '')
+}

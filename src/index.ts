@@ -18,7 +18,7 @@ import type {
   ToolsService,
   UserQuestionsService,
 } from './dsh-types.ts'
-import { guardDenialString, hasLiveOwnerClient } from './compat/dsh.ts'
+import { createColdHeaderLookupFromContext, guardDenialString, hasLiveOwnerClient } from './compat/dsh.ts'
 import { resolveHostConfig } from './host/config.ts'
 import { AuditLog } from './host/audit-log.ts'
 import { PolicyManager, isPathInsideAnyRoot } from './host/policy-manager.ts'
@@ -69,6 +69,16 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
   })
 
   const liveHeaders = new Map<string, SessionHeader>()
+  const coldHeaders = new Map<string, SessionHeader>()
+  const MAX_COLD_HEADERS = 1024
+  const rememberColdHeader = (header: SessionHeader): void => {
+    coldHeaders.delete(header.id)
+    if (coldHeaders.size >= MAX_COLD_HEADERS) {
+      const oldest = coldHeaders.keys().next().value
+      if (oldest !== undefined) coldHeaders.delete(oldest)
+    }
+    coldHeaders.set(header.id, header)
+  }
   const sessionsService = optionalService<{
     get?: (id: string) => SessionLike | undefined
     list?: () => readonly SessionLike[]
@@ -103,9 +113,9 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
         return liveAgent.session.header
       }
     } catch {
-      return undefined
+      // Fall through to the bounded cold-header cache; still fail closed if absent.
     }
-    return undefined
+    return coldHeaders.get(sessionId)
   }
 
   const store = new TenantStore({
@@ -155,12 +165,15 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
     logger?.warn(`access-grants: initial policy load failed (${initialPolicy.error.code}): ${initialPolicy.error.message}`)
   }
 
+  const coldHeaderOf = createColdHeaderLookupFromContext(name => optionalService<unknown>(ctx, name))
   const runtime = new Runtime({
     config,
     policy,
     store,
     audit,
     headerOf,
+    coldHeaderOf,
+    rememberHeader: rememberColdHeader,
     hasLiveClient: () => hasLiveOwnerClient(optionalService<unknown>(ctx, 'typertGateway')),
     askQuestions: () => optionalService<UserQuestionsService>(ctx, 'userQuestions'),
   })

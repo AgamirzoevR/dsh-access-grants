@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, statSync, symlinkSync, lstatSync, existsSync } from 'node:fs';
 import { AuditLog } from '../src/host/audit-log.ts';
 
 function tempRoot() {
@@ -82,6 +82,97 @@ test('AuditLog readRecent handles missing file and corrupt lines fail closed', (
     const read = audit.readRecent(10);
     assert.equal(read.ok, false);
     assert.match(read.error, /audit/i);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('AuditLog rejects symlinked log files for append and read', () => {
+  const root = tempRoot();
+  try {
+    const target = path.join(root, 'target.jsonl');
+    writeFileSync(target, '{"type":"policy_loaded","at":1}\n', 'utf8');
+    const link = path.join(root, 'audit.jsonl');
+    try {
+      symlinkSync(target, link, 'file');
+    } catch {
+      return;
+    }
+    if (!existsSync(link) || !lstatSync(link).isSymbolicLink()) return;
+    const audit = new AuditLog({ filePath: link, now: () => 2 });
+    const appended = audit.append({ type: 'decision', action: 'allow' });
+    assert.equal(appended.ok, false);
+    assert.match(appended.error, /symlink|regular/i);
+    const read = audit.readRecent(10);
+    assert.equal(read.ok, false);
+    assert.match(read.error, /symlink|regular/i);
+    assert.equal(readFileSync(target, 'utf8'), '{"type":"policy_loaded","at":1}\n');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('AuditLog rejects symlinked parent directories for append and read', () => {
+  const root = tempRoot();
+  try {
+    const targetDir = path.join(root, 'real-dir');
+    mkdirSync(targetDir, { recursive: true });
+    const linkDir = path.join(root, 'link-dir');
+    try {
+      symlinkSync(targetDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      return;
+    }
+    if (!lstatSync(linkDir).isSymbolicLink()) return;
+    const audit = new AuditLog({ filePath: path.join(linkDir, 'audit.jsonl'), now: () => 10 });
+    const appended = audit.append({ type: 'decision', action: 'allow' });
+    assert.equal(appended.ok, false);
+    assert.match(appended.error, /directory|symlink/i);
+    const read = audit.readRecent(10);
+    assert.equal(read.ok, false);
+    assert.match(read.error, /directory|symlink/i);
+    assert.equal(existsSync(path.join(targetDir, 'audit.jsonl')), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('AuditLog enforces restrictive permissions on POSIX and bounds reads', () => {
+  const root = tempRoot();
+  try {
+    const file = path.join(root, 'audit.jsonl');
+    const audit = new AuditLog({ filePath: file, now: () => 10 });
+    assert.deepEqual(audit.append({ type: 'decision', action: 'allow' }), { ok: true });
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+      assert.equal(statSync(root).mode & 0o777, 0o700);
+    }
+
+    writeFileSync(file, Buffer.from([0xff, 0xfe, 0xfd]));
+    const invalidUtf8 = audit.readRecent(10);
+    assert.equal(invalidUtf8.ok, false);
+    assert.match(invalidUtf8.error, /UTF-8/i);
+
+    writeFileSync(file, 'x'.repeat(16 * 1024 * 1024 + 1), 'utf8');
+    const tooLarge = audit.readRecent(10);
+    assert.equal(tooLarge.ok, false);
+    assert.match(tooLarge.error, /too large/i);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('AuditLog redacts cyclic objects and deep structures without throwing', () => {
+  const root = tempRoot();
+  try {
+    const file = path.join(root, 'audit.jsonl');
+    const audit = new AuditLog({ filePath: file, now: () => 10 });
+    const cyclic = { type: 'decision', code: 'cyclic', at: 10 };
+    cyclic.self = cyclic;
+    assert.deepEqual(audit.append(cyclic), { ok: true });
+    const entry = JSON.parse(readFileSync(file, 'utf8').trim());
+    assert.equal(entry.type, 'decision');
+    assert.equal(typeof entry.self, 'object');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

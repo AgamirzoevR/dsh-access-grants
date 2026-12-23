@@ -810,6 +810,82 @@ test('audit write failure and corrupt storage never turn into allow', async () =
   }
 });
 
+test('cold parent headers resolve subagent lineage in pre-execute and cache for guard', async () => {
+  const rootHeader = header('s-root');
+  const childHeader = header('s-child', { origin: 'subagent', parentSession: 's-root' });
+  const headers = new Map([['s-child', childHeader]]);
+  const coldHeaders = new Map([['s-root', rootHeader]]);
+  const coldCalls = [];
+  const env = setup({
+    runtimeOptions: {
+      headerOf: (sessionId) => headers.get(sessionId),
+      coldHeaderOf: async (sessionId) => {
+        coldCalls.push(sessionId);
+        return coldHeaders.get(sessionId);
+      },
+      rememberHeader: (value) => { headers.set(value.id, value); },
+      hasLiveClient: () => false,
+      askQuestions: () => undefined,
+    },
+  });
+  try {
+    const issued = env.runtime.issueGrant({
+      sessionId: 's-root',
+      ruleId: 'edit-ask',
+      ttl: '15m',
+      capability: { tool: 'edit', effect: 'write', paths: ['src/app.ts'] },
+    });
+    assert.equal(issued.ok, true);
+    const childAgent = agentFor('s-child', { origin: 'subagent', parentSession: 's-root' });
+    const exec = execFor(childAgent, 'edit', { file_path: 'src/app.ts' }, 'cold-1');
+    const decision = await env.runtime.preExecute(exec, env.next);
+    assert.equal(decision.kind, 'allow');
+    assert.deepEqual(coldCalls, ['s-root']);
+    assert.equal(headers.has('s-root'), true);
+    assert.equal(env.runtime.guard(exec), undefined);
+    assert.equal(env.store.getGrants('s-root')[0].usesUsed, 1);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('pre-execute refreshes the clock after an asynchronous cold-header lookup', async () => {
+  const rootHeader = header('s-root');
+  const childHeader = header('s-child', { origin: 'subagent', parentSession: 's-root' });
+  const headers = new Map([['s-child', childHeader]]);
+  let clockShift = null;
+  const env = setup({
+    runtimeOptions: {
+      headerOf: (sessionId) => headers.get(sessionId),
+      coldHeaderOf: async (sessionId) => {
+        if (clockShift) clockShift();
+        return sessionId === 's-root' ? rootHeader : undefined;
+      },
+      rememberHeader: (value) => { headers.set(value.id, value); },
+      hasLiveClient: () => false,
+      askQuestions: () => undefined,
+    },
+  });
+  try {
+    const issued = env.runtime.issueGrant({
+      sessionId: 's-root',
+      ruleId: 'edit-ask',
+      ttl: '200ms',
+      capability: { tool: 'edit', effect: 'write', paths: ['src/app.ts'] },
+    });
+    assert.equal(issued.ok, true);
+    clockShift = () => { env.setClock(1200); };
+    const childAgent = agentFor('s-child', { origin: 'subagent', parentSession: 's-root' });
+    const exec = execFor(childAgent, 'edit', { file_path: 'src/app.ts' }, 'cold-clock');
+    const decision = await env.runtime.preExecute(exec, env.next);
+    assert.equal(decision.kind, 'deny');
+    assert.equal(decision.info?.code, 'DELEGATED_CALLER');
+    assert.equal(env.store.getGrants('s-root')[0].usesUsed, 0);
+  } finally {
+    env.cleanup();
+  }
+});
+
 test('snapshot exposes policy, session grants with status, settings and errors; audit is readable', () => {
   const env = setup();
   try {
@@ -847,6 +923,263 @@ test('snapshot exposes policy, session grants with status, settings and errors; 
     const saved = env.runtime.savePolicy(validText);
     assert.equal(saved.ok, true);
     assert.equal(env.runtime.reloadPolicy().ok, true);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('approval abort race: a late allow answer after grace expiry is rejected', async () => {
+  const env = setup({ askGraceMs: 25, liveClient: false });
+  try {
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+    env.setAnswerer({
+      ask(request) {
+        return new Promise(resolve => {
+          setTimeout(() => resolve({
+            answers: [{ id: request.questions[0].id, selected: ['Allow once'] }],
+          }), 80);
+        });
+      },
+    });
+    const exec = execFor(agent, 'edit', { file_path: 'src/app.ts' }, 'race-grace');
+    const decision = await env.runtime.preExecute(exec, env.next);
+    assert.equal(decision.kind, 'deny');
+    assert.equal(decision.info?.code, 'APPROVAL_ABORTED');
+    assert.equal(env.calledNext.length, 0);
+    assert.equal(env.store.getGrants('s-1').length, 0);
+    assert.equal(typeof env.runtime.guard(exec), 'string');
+    const decisions = env.audit.readRecent(100).entries.filter(entry => entry.type === 'decision');
+    assert.ok(decisions.some(entry => entry.action === 'deny' && entry.code === 'APPROVAL_ABORTED'));
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('approval abort race: a late allow answer after the tool call is cancelled is rejected', async () => {
+  const env = setup({ liveClient: true });
+  try {
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+    env.setAnswerer({
+      ask(request) {
+        return new Promise(resolve => {
+          setTimeout(() => resolve({
+            answers: [{ id: request.questions[0].id, selected: ['Allow once'] }],
+          }), 70);
+        });
+      },
+    });
+    const controller = new AbortController();
+    const exec = { ...execFor(agent, 'edit', { file_path: 'src/app.ts' }, 'race-abort'), signal: controller.signal };
+    setTimeout(() => { controller.abort(); }, 10);
+    const decision = await env.runtime.preExecute(exec, env.next);
+    assert.equal(decision.kind, 'deny');
+    assert.equal(decision.info?.code, 'APPROVAL_ABORTED');
+    assert.equal(env.calledNext.length, 0);
+    assert.equal(env.store.getGrants('s-1').length, 0);
+    assert.equal(typeof env.runtime.guard(exec), 'string');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('approval rejects TTL choices when the policy changes while waiting for a human', async () => {
+  let env;
+  env = setup();
+  try {
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+    env.setAnswerer({
+      async ask(request) {
+        const question = request.questions[0];
+        const label = question.options.find(option => option.label.includes('15 minutes')).label;
+        const base = policyObject();
+        const saved = env.policy.save(JSON.stringify({
+          ...base,
+          rules: base.rules.filter(rule => rule.id !== 'edit-ask'),
+        }, null, 2));
+        assert.equal(saved.ok, true);
+        return { answers: [{ id: question.id, selected: [label] }] };
+      },
+    });
+    const decision = await env.runtime.preExecute(
+      execFor(agent, 'edit', { file_path: 'src/app.ts' }, 'policy-race'),
+      env.next,
+    );
+    assert.equal(decision.kind, 'deny');
+    assert.equal(decision.info?.code, 'APPROVAL_INVALID_OPTION');
+    assert.equal(env.store.getGrants('s-1').length, 0);
+    assert.equal(env.calledNext.length, 0);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('approval rejects custom, multi-select, empty and foreign-question answers', async () => {
+  const env = setup();
+  try {
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+    const variants = [
+      request => ({ answers: [{ id: request.questions[0].id, selected: ['Allow once'], custom: 'free text' }] }),
+      request => ({ answers: [{ id: request.questions[0].id, selected: ['Deny', 'Allow once'] }] }),
+      () => ({ answers: [] }),
+      () => ({ answers: [{ id: 'unrelated-question', selected: ['Allow once'] }] }),
+    ];
+    for (const [index, makeAnswer] of variants.entries()) {
+      env.setAnswerer({ async ask(request) { return makeAnswer(request); } });
+      const decision = await env.runtime.preExecute(
+        execFor(agent, 'edit', { file_path: 'src/app.ts' }, `malformed-${index}`),
+        env.next,
+      );
+      assert.equal(decision.kind, 'deny', `variant ${index}`);
+      assert.equal(decision.info?.code, 'APPROVAL_INVALID_ANSWER', `variant ${index}`);
+    }
+    assert.equal(env.store.getGrants('s-1').length, 0);
+    assert.equal(env.calledNext.length, 0);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('parallel calls cannot overspend a shared grant', async () => {
+  const env = setup();
+  try {
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+    const issued = env.runtime.issueGrant({
+      sessionId: 's-1',
+      ruleId: 'edit-ask',
+      ttl: '15m',
+      maxUses: 2,
+      capability: { tool: 'edit', effect: 'write', paths: ['src/app.ts'] },
+    });
+    assert.equal(issued.ok, true);
+    const execs = Array.from({ length: 8 }, (_, index) =>
+      execFor(agent, 'edit', { file_path: 'src/app.ts' }, `parallel-${index}`));
+    const decisions = await Promise.all(execs.map(exec => env.runtime.preExecute(exec, env.next)));
+    assert.ok(decisions.every(decision => decision.kind === 'allow'));
+    const guards = execs.map(exec => env.runtime.guard(exec));
+    assert.equal(guards.filter(result => result === undefined).length, 2);
+    assert.equal(guards.filter(result => typeof result === 'string').length, 6);
+    assert.equal(env.store.getGrants('s-1')[0].usesUsed, 2);
+    const usedEntries = env.audit.readRecent(500).entries.filter(entry => entry.type === 'grant_used');
+    assert.equal(usedEntries.length, 2);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('guard rechecks TTL expiry and revocation between pre-execute and execution', async () => {
+  const env = setup();
+  try {
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+    const ttlGrant = env.runtime.issueGrant({
+      sessionId: 's-1',
+      ruleId: 'edit-ask',
+      ttl: '200ms',
+      maxUses: 2,
+      capability: { tool: 'edit', effect: 'write', paths: ['src/app.ts'] },
+    });
+    assert.equal(ttlGrant.ok, true);
+    const ttlExec = execFor(agent, 'edit', { file_path: 'src/app.ts' }, 'ttl-race');
+    assert.equal((await env.runtime.preExecute(ttlExec, env.next)).kind, 'allow');
+    env.setClock(1200);
+    assert.equal(typeof env.runtime.guard(ttlExec), 'string');
+    assert.equal(env.store.getGrants('s-1')[0].usesUsed, 0);
+
+    env.setClock(2000);
+    const revokeGrant = env.runtime.issueGrant({
+      sessionId: 's-1',
+      ruleId: 'edit-ask',
+      ttl: '15m',
+      maxUses: 2,
+      capability: { tool: 'edit', effect: 'write', paths: ['src/app.ts'] },
+    });
+    assert.equal(revokeGrant.ok, true);
+    const revokeExec = execFor(agent, 'edit', { file_path: 'src/app.ts' }, 'revoke-race');
+    assert.equal((await env.runtime.preExecute(revokeExec, env.next)).kind, 'allow');
+    const revoked = env.runtime.revokeGrant({
+      sessionId: 's-1',
+      grantId: revokeGrant.grant.id,
+      reason: 'race',
+    });
+    assert.equal(revoked.ok, true);
+    assert.equal(typeof env.runtime.guard(revokeExec), 'string');
+    assert.equal(env.store.getGrants('s-1').find(grant => grant.id === revokeGrant.grant.id).usesUsed, 0);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('one-time approval marker is consumed exactly once by guard', async () => {
+  const env = setup();
+  try {
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+    env.setAnswerer(answerWith(question => labelByText(question, 'Allow once')));
+    const exec = execFor(agent, 'edit', { file_path: 'src/app.ts' }, 'once-race');
+    assert.equal((await env.runtime.preExecute(exec, env.next)).kind, 'allow');
+    const first = env.runtime.guard(exec);
+    const second = env.runtime.guard(exec);
+    assert.equal(first, undefined);
+    assert.equal(typeof second, 'string');
+    assert.match(second, /APPROVAL_NOT_COMPLETED/);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('invalid header cwd, overlapping state dir and side/rewind origins fail closed', async () => {
+  const env = setup();
+  try {
+    const relativeAgent = agentFor('s-rel', { cwd: 'relative/path' });
+    env.addHeader(relativeAgent.session.header);
+    const relative = await env.runtime.preExecute(
+      execFor(relativeAgent, 'read', { file_path: 'src/a.ts' }, 'rel-cwd'),
+      env.next,
+    );
+    assert.equal(relative.kind, 'deny');
+    assert.equal(relative.info?.code, 'IDENTITY_UNAVAILABLE');
+
+    const backslashAgent = agentFor('s-backslash', { cwd: '\\relative-drive-path' });
+    env.addHeader(backslashAgent.session.header);
+    const backslash = await env.runtime.preExecute(
+      execFor(backslashAgent, 'read', { file_path: 'src/a.ts' }, 'backslash-cwd'),
+      env.next,
+    );
+    assert.equal(backslash.kind, 'deny');
+    assert.equal(backslash.info?.code, 'IDENTITY_UNAVAILABLE');
+
+    const overlapping = agentFor('s-overlap', { cwd: env.dataDir });
+    env.addHeader(overlapping.session.header);
+    const overlap = await env.runtime.preExecute(
+      execFor(overlapping, 'read', { file_path: 'src/a.ts' }, 'overlap'),
+      env.next,
+    );
+    assert.equal(overlap.kind, 'deny');
+    assert.equal(overlap.info?.code, 'STATE_IN_WORKSPACE');
+
+    const rootAgent = agentFor('s-root');
+    const sideAgent = agentFor('s-side', { origin: 'side', parentSession: 's-root' });
+    env.addHeader(rootAgent.session.header);
+    env.addHeader(sideAgent.session.header);
+    const issued = env.runtime.issueGrant({
+      sessionId: 's-root',
+      ruleId: 'edit-ask',
+      ttl: '15m',
+      capability: { tool: 'edit', effect: 'write', paths: ['src/app.ts'] },
+    });
+    assert.equal(issued.ok, true);
+    env.setAnswerer(undefined);
+    const side = await env.runtime.preExecute(
+      execFor(sideAgent, 'edit', { file_path: 'src/app.ts' }, 'side-1'),
+      env.next,
+    );
+    assert.equal(side.kind, 'deny');
+    assert.equal(side.info?.code, 'APPROVAL_UNAVAILABLE');
   } finally {
     env.cleanup();
   }

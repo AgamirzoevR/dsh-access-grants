@@ -43,7 +43,7 @@ import type {
   ToolExecution,
   UserQuestionsService,
 } from '../dsh-types.ts'
-import { askBlockingQuestion } from '../compat/dsh.ts'
+import { askBlockingQuestion, classifyUserQuestionError } from '../compat/dsh.ts'
 import {
   ACCESS_GRANTS_APPROVAL_ID,
   ACCESS_GRANTS_APPROVAL_KIND,
@@ -62,6 +62,8 @@ const MAX_LINEAGE_DEPTH = 32
 const ONE_TIME_TTL_MS = 60_000
 const MAX_ONE_TIME_MARKERS = 1024
 const MAX_REASON_LENGTH = 500
+const MAX_CWD_LENGTH = 4096
+const MAX_PRESET_HEADER_LENGTH = 128
 
 export interface RuntimeOptions {
   readonly config: ResolvedHostConfig
@@ -70,6 +72,8 @@ export interface RuntimeOptions {
   readonly audit: AuditLog
   readonly now?: () => number
   readonly headerOf: (sessionId: string) => SessionHeader | undefined
+  readonly coldHeaderOf?: (sessionId: string) => Promise<SessionHeader | undefined>
+  readonly rememberHeader?: (header: SessionHeader) => void
   readonly hasLiveClient?: () => boolean
   readonly askQuestions?: () => UserQuestionsService | undefined
 }
@@ -179,6 +183,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function isAbsoluteCwd(value: string): boolean {
+  if (value.startsWith('/')) return true
+  if (/^[A-Za-z]:[\\/]/.test(value)) return true
+  // Windows UNC path: \\server\share...
+  return /^\\\\[^\\]+\\[^\\]+/.test(value)
+}
+
 function validHeader(value: unknown): value is SessionHeader {
   if (!isRecord(value)) return false
   if (!validSessionId(value.id)) return false
@@ -188,19 +199,59 @@ function validHeader(value: unknown): value is SessionHeader {
   if (value.origin !== undefined && value.origin !== 'subagent' && value.origin !== 'side' && value.origin !== 'rewind') {
     return false
   }
-  if (value.parentSession !== undefined && (typeof value.parentSession !== 'string' || value.parentSession.length === 0 || !isControlFree(value.parentSession))) {
+  if (value.parentSession !== undefined && !validSessionId(value.parentSession)) {
     return false
   }
-  if (value.cwd !== undefined && (typeof value.cwd !== 'string' || value.cwd.length === 0 || !isControlFree(value.cwd))) {
+  if (
+    value.cwd !== undefined
+    && (
+      typeof value.cwd !== 'string'
+      || value.cwd.length === 0
+      || value.cwd.length > MAX_CWD_LENGTH
+      || !isControlFree(value.cwd)
+      || !isAbsoluteCwd(value.cwd)
+    )
+  ) {
     return false
   }
-  if (value.agentPreset !== undefined && (typeof value.agentPreset !== 'string' || value.agentPreset.length === 0 || !isControlFree(value.agentPreset))) {
+  if (
+    value.agentPreset !== undefined
+    && (
+      typeof value.agentPreset !== 'string'
+      || value.agentPreset.length === 0
+      || value.agentPreset.length > MAX_PRESET_HEADER_LENGTH
+      || !isControlFree(value.agentPreset)
+    )
+  ) {
     return false
   }
   if (value.delegationDepth !== undefined && (typeof value.delegationDepth !== 'number' || !Number.isInteger(value.delegationDepth) || value.delegationDepth < 0)) {
     return false
   }
   return true
+}
+
+/** Follow `subagent` parents from `start`, stopping at non-subagents or gaps. */
+function walkSubagentHeaders(
+  start: SessionHeader,
+  parentOf: (sessionId: string) => SessionHeader | undefined,
+): SessionHeader[] {
+  const chain: SessionHeader[] = [start]
+  const seen = new Set<string>([start.id])
+  let current = start
+  let depth = 0
+  while (current.origin === 'subagent' && depth < MAX_LINEAGE_DEPTH) {
+    const parentId = current.parentSession
+    if (typeof parentId !== 'string' || parentId.length === 0 || seen.has(parentId)) break
+    const parent = parentOf(parentId)
+    if (parent === undefined) break
+    chain.push(parent)
+    seen.add(parentId)
+    depth += 1
+    if (parent.origin !== 'subagent') break
+    current = parent
+  }
+  return chain
 }
 
 function sanitizeReason(text: string): string {
@@ -360,6 +411,8 @@ export class Runtime {
   private readonly audit: AuditLog
   private readonly now: () => number
   private readonly headerOf: (sessionId: string) => SessionHeader | undefined
+  private readonly coldHeaderOf: ((sessionId: string) => Promise<SessionHeader | undefined>) | undefined
+  private readonly rememberHeader: ((header: SessionHeader) => void) | undefined
   private readonly hasLiveClient: (() => boolean) | undefined
   private readonly askQuestions: (() => UserQuestionsService | undefined) | undefined
   private readonly oneTime = new Map<string, OneTimeMarker>()
@@ -371,6 +424,8 @@ export class Runtime {
     this.audit = options.audit
     this.now = options.now ?? (() => Date.now())
     this.headerOf = options.headerOf
+    this.coldHeaderOf = options.coldHeaderOf
+    this.rememberHeader = options.rememberHeader
     this.hasLiveClient = options.hasLiveClient
     this.askQuestions = options.askQuestions
   }
@@ -384,8 +439,16 @@ export class Runtime {
       this.auditDenial(exec, 0, 'pre-execute', 'CLOCK_INVALID', 'Runtime clock returned an invalid timestamp')
       return denialDecision('CLOCK_INVALID', 'Runtime clock returned an invalid timestamp')
     }
-    const at = clock.at
+    let at = clock.at
     try {
+      this.pruneOneTime(at)
+      await this.cacheColdAncestors(exec)
+      const refreshed = this.readClock()
+      if (!refreshed.ok) {
+        this.auditDenial(exec, at, 'pre-execute', 'CLOCK_INVALID', 'Runtime clock returned an invalid timestamp')
+        return denialDecision('CLOCK_INVALID', 'Runtime clock returned an invalid timestamp')
+      }
+      at = refreshed.at
       this.pruneOneTime(at)
       const outcome = this.evaluateExec(exec, at)
       if (!outcome.ok) {
@@ -925,18 +988,20 @@ export class Runtime {
         signal: controller.signal,
       }
       answer = await askBlockingQuestion(service, request)
+      // An answerer may resolve after its signal was aborted (grace timeout
+      // or a cancelled tool call). Never accept such a stale allow answer.
+      if (controller.signal.aborted || exec.signal?.aborted === true) {
+        return this.denyAsk(
+          exec, at, identity, 'APPROVAL_ABORTED',
+          'Approval was aborted before an answer was accepted', 'failed', ruleForBounds?.id ?? rule?.id,
+        )
+      }
     } catch (error: unknown) {
-      const rawCode = typeof error === 'object' && error !== null && 'code' in error
-        ? String((error as { code: unknown }).code)
-        : undefined
       const message = messageOf(error)
-      let code = 'APPROVAL_FAILED'
-      if (graceExpired) code = 'APPROVAL_ABORTED'
-      else if (rawCode === 'NO_PROVIDER') code = 'APPROVAL_UNAVAILABLE'
-      else if (rawCode === 'ASK_ABORTED' || rawCode === 'ASK_CANCELLED') code = 'APPROVAL_ABORTED'
-      else if (rawCode === 'DELEGATED_CALLER') code = 'DELEGATED_CALLER'
-      else if (rawCode === 'CALLER_NOT_LIVE') code = 'APPROVAL_UNAVAILABLE'
-      else if (controller.signal.aborted) code = 'APPROVAL_ABORTED'
+      const code = classifyUserQuestionError(error, {
+        graceExpired,
+        signalAborted: controller.signal.aborted || exec.signal?.aborted === true,
+      })
       return this.denyAsk(
         exec, at, identity, code, message,
         code === 'DELEGATED_CALLER' ? 'denied' : 'failed',
@@ -1163,14 +1228,18 @@ export class Runtime {
         }
       }
       const dataDir = this.store.getDataDir()
+      const realCwd = realpathLoose(cwd)
+      const realDataDir = realpathLoose(dataDir)
       if (
-        isInsideRoot(realpathLoose(cwd), realpathLoose(dataDir))
+        isInsideRoot(realCwd, realDataDir)
         || isInsideRoot(cwd, dataDir)
+        || isInsideRoot(realDataDir, realCwd)
+        || isInsideRoot(dataDir, cwd)
       ) {
         return {
           ok: false,
           code: 'STATE_IN_WORKSPACE',
-          message: 'Plugin state directory is inside the session workspace',
+          message: 'Plugin state directory overlaps the session workspace',
           identity,
         }
       }
@@ -1263,6 +1332,42 @@ export class Runtime {
     }
   }
 
+  /**
+   * Resolve missing subagent ancestors from cold session storage before the
+   * synchronous evaluation. Cached headers let the later synchronous guard
+   * re-check the same lineage without async I/O.
+   */
+  private async cacheColdAncestors(exec: ToolExecution): Promise<void> {
+    if (this.coldHeaderOf === undefined || this.rememberHeader === undefined) return
+    const header = exec.agent?.session?.header
+    if (!validHeader(header) || header.origin !== 'subagent') return
+    const seen = new Set<string>([header.id])
+    let current: SessionHeader = header
+    let depth = 0
+    while (current.origin === 'subagent' && depth < MAX_LINEAGE_DEPTH) {
+      const parentId = current.parentSession
+      if (typeof parentId !== 'string' || parentId.length === 0 || seen.has(parentId)) break
+      let parent = this.headerOf(parentId)
+      if (parent !== undefined && !validHeader(parent)) parent = undefined
+      if (parent === undefined) {
+        try {
+          const cold = await this.coldHeaderOf(parentId)
+          if (cold !== undefined && validHeader(cold) && cold.id === parentId) {
+            parent = cold
+            this.rememberHeader(cold)
+          }
+        } catch {
+          parent = undefined
+        }
+      }
+      if (parent === undefined) break
+      seen.add(parentId)
+      depth += 1
+      if (parent.origin !== 'subagent') break
+      current = parent
+    }
+  }
+
   private resolveIdentity(exec: ToolExecution): { readonly ok: true; readonly identity: ResolvedIdentity } | { readonly ok: false; readonly code: 'IDENTITY_UNAVAILABLE'; readonly message: string } {
     const agent: AgentLike | undefined = exec.agent
     if (agent === undefined) {
@@ -1281,24 +1386,16 @@ export class Runtime {
     }
     const lineage: LineageNode[] = [baseNode]
     if (role === 'subagent') {
-      const seen = new Set<string>([header.id])
-      let current: SessionHeader = header
-      let depth = 0
-      while (current.origin === 'subagent' && depth < MAX_LINEAGE_DEPTH) {
-        const parentId = current.parentSession
-        if (typeof parentId !== 'string' || parentId.length === 0) break
-        if (seen.has(parentId)) break
+      const chain = walkSubagentHeaders(header, (parentId) => {
         const parent = this.headerOf(parentId)
-        if (parent === undefined || !validHeader(parent)) break
+        return parent !== undefined && validHeader(parent) ? parent : undefined
+      })
+      for (const parent of chain.slice(1)) {
         lineage.push({
-          sessionId: parentId,
+          sessionId: parent.id,
           ...(parent.origin === undefined ? {} : { origin: parent.origin }),
           ...(parent.parentSession === undefined ? {} : { parentSession: parent.parentSession }),
         })
-        seen.add(parentId)
-        depth += 1
-        if (parent.origin !== 'subagent') break
-        current = parent
       }
     }
     return {

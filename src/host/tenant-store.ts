@@ -12,10 +12,10 @@ import {
   chmodSync,
   lstatSync,
   mkdirSync,
-  readFileSync,
 } from 'node:fs'
 import path from 'node:path'
 import { writeAtomicFile } from './atomic-file.ts'
+import { decodeUtf8Strict, readRegularFileSync } from './file-safety.ts'
 import {
   consumeGrantUse as consumeCoreGrantUse,
   grantStatus,
@@ -233,29 +233,18 @@ export class TenantStore {
     if (this.state !== null && this.error === null) return { ok: true }
     try {
       mkdirSync(this.dataDir, { recursive: true, mode: 0o700 })
+      const dirInfo = lstatSync(this.dataDir)
+      if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
+        return this.fail('storage_corrupt', 'data directory must be a real directory, not a symlink')
+      }
       try { chmodSync(this.dataDir, 0o700) } catch { /* Windows */ }
     } catch (error: unknown) {
       return this.fail('storage_unavailable', `Unable to create data directory: ${messageOf(error)}`)
     }
-    try {
-      const info = lstatSync(this.stateFile)
-      if (info.isSymbolicLink() || !info.isFile()) {
-        return this.fail('storage_corrupt', 'state file must be a regular file, not a symlink or directory')
-      }
-      if (info.size > MAX_STATE_BYTES) {
-        return this.fail('storage_corrupt', 'state file exceeds the maximum allowed size')
-      }
-      const text = readFileSync(this.stateFile, 'utf8')
-      const parsed = parseState(text, this.tenantId)
-      if ('error' in parsed) return this.fail('storage_corrupt', `state file is corrupt: ${parsed.error}`)
-      this.state = parsed
-      this.error = null
-      return { ok: true }
-    } catch (error: unknown) {
-      const code = typeof error === 'object' && error !== null && 'code' in error
-        ? String((error as { code: unknown }).code)
-        : ''
-      if (code === 'ENOENT') {
+
+    const loaded = readRegularFileSync(this.stateFile, MAX_STATE_BYTES)
+    if (!loaded.ok) {
+      if (loaded.code === 'not_found') {
         const at = safeTimestamp(this.now())
         this.state = {
           version: STATE_VERSION,
@@ -266,8 +255,21 @@ export class TenantStore {
         this.error = null
         return { ok: true }
       }
-      return this.fail('storage_unavailable', `Unable to read state file: ${messageOf(error)}`)
+      if (loaded.code === 'symlink' || loaded.code === 'not_file' || loaded.code === 'too_large') {
+        return this.fail('storage_corrupt', `state file is invalid: ${loaded.message}`)
+      }
+      return this.fail('storage_unavailable', `Unable to read state file: ${loaded.message}`)
     }
+
+    const text = decodeUtf8Strict(loaded.buffer)
+    if (text === null) {
+      return this.fail('storage_corrupt', 'state file is not valid UTF-8')
+    }
+    const parsed = parseState(text, this.tenantId)
+    if ('error' in parsed) return this.fail('storage_corrupt', `state file is corrupt: ${parsed.error}`)
+    this.state = parsed
+    this.error = null
+    return { ok: true }
   }
 
   /** Return grants for one session (including revoked/expired; callers filter). */
