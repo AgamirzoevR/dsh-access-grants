@@ -10,6 +10,7 @@ import {
   matchesAgentSelectors,
   matchesRuleCapability,
   remainingUses,
+  parseDurationMs,
   resolveSubagentAncestry,
   revokeGrant,
   snapshotCapability,
@@ -492,4 +493,63 @@ test('matchesRuleCapability checks base selectors and all paths', () => {
   const effectsOnly = baseRule({ match: { effects: ['execute'] } });
   assert.equal(matchesRuleCapability(effectsOnly, { tool: 'mystery', effect: 'unknown', paths: [] }, main), false);
   assert.equal(matchesRuleCapability(effectsOnly, { tool: 'bash', effect: 'execute', paths: [] }, main), true);
+});
+
+test('parseDurationMs rejects hostile, overflowing and malformed durations', () => {
+  for (const value of [
+    null,
+    15,
+    '',
+    '0s',
+    '-1s',
+    '1.5m',
+    '1 m',
+    '1e3s',
+    ' 15m',
+    '15m ',
+    '999999999d',
+    '31d',
+    '30d1s',
+    '15M',
+    '15minutes',
+    's',
+    '\u000015m',
+  ]) {
+    assert.equal(parseDurationMs(value), null, String(value));
+  }
+  assert.equal(parseDurationMs('30d'), 30 * 24 * 60 * 60 * 1000);
+  assert.equal(parseDurationMs('1ms'), 1);
+  assert.equal(parseDurationMs('15m'), 15 * 60 * 1000);
+});
+
+test('validateGrantShape rejects non-finite timestamps and huge grants', () => {
+  const grant = {
+    id: 'g-1',
+    tenantId: 'acme',
+    sessionId: 's-1',
+    ruleId: 'edit-ask',
+    policyHash: 'sha256:x',
+    scope: 'call',
+    capability: { tool: 'edit', effect: 'write', paths: ['src/app.ts'] },
+    ttl: '15m',
+    issuedAt: BASE_TIME,
+    expiresAt: BASE_TIME + TTL_15M,
+    maxUses: 2,
+    usesUsed: 0,
+    source: 'approval',
+    issuedBy: 'owner',
+    revoked: false,
+  };
+  assert.equal(validateGrantShape(grant).ok, true);
+  for (const bad of [
+    { ...grant, issuedAt: Number.NaN },
+    { ...grant, issuedAt: Number.POSITIVE_INFINITY },
+    { ...grant, expiresAt: Number.MAX_VALUE },
+    { ...grant, maxUses: 1_000_001 },
+    { ...grant, usesUsed: 3 },
+    { ...grant, capability: { ...grant.capability, paths: ['src/../app.ts'] } },
+    { ...grant, capability: { ...grant.capability, paths: ['a'.repeat(2000)] } },
+  ]) {
+    assert.equal(validateGrantShape(bad).ok, false);
+  }
 });

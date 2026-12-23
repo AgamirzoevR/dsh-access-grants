@@ -367,3 +367,39 @@ test('validatePolicy never throws on hostile or random JSON-like values', () => 
   const elapsed = performance.now() - started;
   assert.ok(elapsed < 3000, `validator stress took ${elapsed.toFixed(1)}ms`);
 });
+
+test('parsePolicyJson survives deterministic fuzzing of hostile text without executing or throwing', () => {
+  let state = 0xa11ce;
+  const random = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+  const alphabet = '{}[]":,0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ/\\\n\t ';
+  const started = performance.now();
+  let parsedOk = 0;
+  for (let iteration = 0; iteration < 400; iteration += 1) {
+    const length = Math.floor(random() * 160);
+    let text = '';
+    for (let index = 0; index < length; index += 1) {
+      text += alphabet[Math.floor(random() * alphabet.length)];
+    }
+    const result = parsePolicyJson(text);
+    assert.equal(typeof result.ok, 'boolean');
+    if (result.ok) {
+      parsedOk += 1;
+      assert.equal(result.policy.version, 1);
+      assert.equal(typeof result.policy.tenantId, 'string');
+    } else {
+      assert.ok(Array.isArray(result.errors) && result.errors.length > 0);
+      assert.equal(typeof result.errors[0].code, 'string');
+    }
+  }
+  const deep = parsePolicyJson('['.repeat(50_000) + ']'.repeat(50_000));
+  assert.equal(deep.ok, false);
+  const huge = parsePolicyJson(`{"padding":"${'x'.repeat(262200)}"}`);
+  assert.equal(huge.ok, false);
+  assert.ok(huge.errors.some(issue => issue.code === 'policy.too_large'));
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 3000, `parser fuzz took ${elapsed.toFixed(1)}ms`);
+  assert.ok(parsedOk >= 0);
+});

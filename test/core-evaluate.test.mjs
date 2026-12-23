@@ -751,3 +751,50 @@ test('evaluate is deterministic and survives randomized valid inputs', () => {
   const decisionB = evalCall(policy, call('edit', 'write', ['src/a.ts']), [makeGrant()]);
   assert.deepEqual(decisionA, decisionB);
 });
+
+test('evaluate fails closed on randomized hostile inputs without throwing', () => {
+  const policy = makePolicy([ALLOW_READ, EDIT_ASK, DENY_ENV, {
+    id: 'shell-ask',
+    match: { tools: ['bash'] },
+    action: 'ask',
+    grant: { ttl: ['15m'], maxUses: 2, subagents: false },
+  }]);
+  let state = 0xbadf00d;
+  const random = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+  const atoms = [
+    null, true, false, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, '', 'x', 'read', 'edit',
+    'main', 'subagent', 'unknown', 'src/a.ts', '../escape', '\u0000', [], {},
+  ];
+  function randomValue(depth) {
+    if (depth <= 0 || random() < 0.5) return atoms[Math.floor(random() * atoms.length)];
+    if (random() < 0.5) {
+      return Array.from({ length: Math.floor(random() * 4) }, () => randomValue(depth - 1));
+    }
+    const object = {};
+    for (const key of ['capability', 'agent', 'lineage', 'role', 'sessionId', 'tool', 'effect', 'paths', 'origin', 'parentSession', 'id', 'tenantId', 'ruleId', 'scope', 'ttl', 'issuedAt', 'expiresAt', 'maxUses', 'usesUsed', 'source', 'issuedBy', 'revoked', 'extra']) {
+      if (random() < 0.35) object[key] = randomValue(depth - 1);
+    }
+    return object;
+  }
+
+  const started = performance.now();
+  for (let iteration = 0; iteration < 400; iteration += 1) {
+    const request = randomValue(3);
+    const grants = random() < 0.5 ? [randomValue(3), randomValue(2)] : randomValue(2);
+    const settings = random() < 0.5 ? randomValue(2) : undefined;
+    const now = random() < 0.8 ? NOW : randomValue(1);
+    const decision = evaluate(policy, request, grants, settings, now);
+    assert.ok(['allow', 'ask', 'deny'].includes(decision.action));
+    assert.ok(['rule', 'grant', 'default', 'error'].includes(decision.source));
+    assert.equal(typeof decision.explanation, 'string');
+    assert.ok(decision.explanation.length > 0);
+    if (decision.action === 'allow') {
+      assert.notEqual(decision.source, 'error');
+    }
+  }
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 3000, `hostile evaluator fuzz took ${elapsed.toFixed(1)}ms`);
+});
