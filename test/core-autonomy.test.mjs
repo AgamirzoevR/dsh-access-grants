@@ -30,9 +30,10 @@ test('core autonomy accepts pure relative imports and ignores comments/strings',
       "import { helper } from './helper.ts';",
       "export type { Shape } from './types.ts';",
       'const note = "process.exit(1); fetch(\\"x\\"); require(\\"fs\\")";',
+      'const label = `process.fetch(${"require"}) ${1 + 1}`;',
       '// process.env.NODE_ENV Date.now() Math.random()',
       '/* import { readFile } from "node:fs/promises"; */',
-      'export const value = helper + note.length;',
+      'export const value = helper + note.length + label.length;',
       '',
     ].join('\n'),
     'src/core/helper.ts': 'export const helper = 1;\n',
@@ -74,11 +75,14 @@ test('core autonomy rejects non-deterministic globals and dynamic code/imports',
       '  const now = Date.now();',
       '  const random = Math.random();',
       '  const buffer = Buffer.from("x");',
+      '  const perf = performance.now();',
+      '  const meta = import.meta.url;',
+      '  const tmpl = `value=${process.env.X}`;',
       '  setTimeout(() => undefined, 1);',
       '  fetch("https://example.com");',
       '  require("node:fs");',
       '  const lazy = import("./lazy.ts");',
-      '  return [env, now, random, buffer, lazy];',
+      '  return [env, now, random, buffer, perf, meta, tmpl, lazy];',
       '}',
       '',
     ].join('\n'),
@@ -89,12 +93,15 @@ test('core autonomy rejects non-deterministic globals and dynamic code/imports',
   const errors = result.errors.join('\n');
   assert.match(errors, /\[globals:process\]/);
   assert.match(errors, /\[globals:Date\]/);
+  assert.match(errors, /\[globals:performance\]/);
+  assert.match(errors, /\[globals:import-meta\]/);
   assert.match(errors, /\[globals:Math.random\]/);
   assert.match(errors, /\[globals:Buffer\]/);
   assert.match(errors, /\[globals:timer\]/);
   assert.match(errors, /\[banned:fetch\]/);
   assert.match(errors, /\[banned:require\]/);
   assert.match(errors, /\[banned:dynamic-import\]/);
+  assert.ok(errors.includes('src/core/bad.ts:8: [globals:process] process is forbidden in core'));
 });
 
 test('core autonomy treats a missing src/core directory as zero files', async (t) => {

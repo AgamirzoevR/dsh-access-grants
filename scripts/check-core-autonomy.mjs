@@ -3,7 +3,6 @@ import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { extractSpecifiers, lineAt, stripComments } from './check-zero-deps.mjs';
-import { maskStringsAndComments } from './check-banned-apis.mjs';
 
 const projectRoot = path.resolve(import.meta.dirname, '..');
 
@@ -13,6 +12,8 @@ const GLOBAL_RULES = [
   { rule: 'globals:process', regex: /\bprocess\b/g, message: 'process is forbidden in core' },
   { rule: 'globals:Buffer', regex: /\bBuffer\b/g, message: 'Buffer is forbidden in core' },
   { rule: 'globals:Date', regex: /\bDate\b/g, message: 'Date is forbidden in core; pass now explicitly' },
+  { rule: 'globals:performance', regex: /\bperformance\b/g, message: 'performance APIs are forbidden in core; pass now explicitly' },
+  { rule: 'globals:import-meta', regex: /\bimport\s*\.\s*meta\b/g, message: 'import.meta is forbidden in core' },
   { rule: 'globals:Math.random', regex: /\bMath\s*\.\s*random\b/g, message: 'Math.random is forbidden in core; core must be pure' },
   { rule: 'globals:timer', regex: /\b(?:setTimeout|setInterval|setImmediate|queueMicrotask)\s*\(/g, message: 'timers/microtasks are forbidden in core' },
   { rule: 'globals:fs', regex: /\b(?:__dirname|__filename)\b/g, message: 'filesystem globals are forbidden in core' },
@@ -20,6 +21,119 @@ const GLOBAL_RULES = [
   { rule: 'banned:require', regex: /\brequire\s*\(/g, message: 'require() is forbidden in core' },
   { rule: 'banned:dynamic-import', regex: /(?<![\w$.])import\s*\(/g, message: 'dynamic import() is forbidden in core' },
 ];
+
+/**
+ * Mask comments and string/template literal text while keeping template
+ * interpolation expressions visible to the banned-global scan. Newlines are
+ * preserved so line numbers stay accurate.
+ * @param {string} source
+ * @returns {string}
+ */
+export function maskCoreSource(source) {
+  const out = [];
+  let index = 0;
+  const length = source.length;
+  const maskChar = (ch) => {
+    out.push(ch === '\n' ? '\n' : ' ');
+  };
+
+  function scanQuoted(quote) {
+    maskChar(source[index]);
+    index += 1;
+    while (index < length) {
+      const ch = source[index];
+      if (ch === '\\' && index + 1 < length) {
+        maskChar(ch);
+        maskChar(source[index + 1]);
+        index += 2;
+        continue;
+      }
+      maskChar(ch);
+      index += 1;
+      if (ch === quote) return;
+    }
+  }
+
+  function scanTemplate() {
+    maskChar(source[index]);
+    index += 1;
+    while (index < length) {
+      const ch = source[index];
+      if (ch === '\\' && index + 1 < length) {
+        maskChar(ch);
+        maskChar(source[index + 1]);
+        index += 2;
+        continue;
+      }
+      if (ch === '`') {
+        maskChar(ch);
+        index += 1;
+        return;
+      }
+      if (ch === '$' && source[index + 1] === '{') {
+        out.push(' ', ' ');
+        index += 2;
+        scanCode(true);
+        continue;
+      }
+      maskChar(ch);
+      index += 1;
+    }
+  }
+
+  function scanCode(stopAtBrace) {
+    let depth = 0;
+    while (index < length) {
+      const ch = source[index];
+      const next = source[index + 1];
+      if (stopAtBrace && ch === '}' && depth === 0) {
+        out.push('}');
+        index += 1;
+        return;
+      }
+      if (ch === '/' && next === '/') {
+        out.push('  ');
+        index += 2;
+        while (index < length && source[index] !== '\n') {
+          maskChar(source[index]);
+          index += 1;
+        }
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        out.push('  ');
+        index += 2;
+        while (index < length) {
+          if (source[index] === '*' && source[index + 1] === '/') {
+            out.push('  ');
+            index += 2;
+            break;
+          }
+          maskChar(source[index]);
+          index += 1;
+        }
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        scanQuoted(ch);
+        continue;
+      }
+      if (ch === '`') {
+        scanTemplate();
+        continue;
+      }
+      if (stopAtBrace) {
+        if (ch === '{') depth += 1;
+        else if (ch === '}' && depth > 0) depth -= 1;
+      }
+      out.push(ch);
+      index += 1;
+    }
+  }
+
+  scanCode(false);
+  return out.join('');
+}
 
 function isRelativeSpecifier(specifier) {
   return specifier.startsWith('./') || specifier.startsWith('../') || specifier === '.' || specifier === '..';
@@ -74,7 +188,7 @@ export async function checkCoreAutonomy(root = projectRoot) {
     const source = await readFile(file, 'utf8');
     const relative = toPosix(path.relative(resolvedRoot, file));
     const stripped = stripComments(source);
-    const masked = maskStringsAndComments(source);
+    const masked = maskCoreSource(source);
 
     for (const { specifier, index } of extractSpecifiers(stripped)) {
       const line = lineAt(stripped, index);
