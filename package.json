@@ -55,7 +55,8 @@
     "check:banned-apis": "node scripts/check-banned-apis.mjs",
     "check:core": "node scripts/check-core-autonomy.mjs",
     "check": "npm run typecheck && npm run test && npm run build && npm run check:zero-deps && npm run check:banned-apis && npm run check:core",
-    "verify:dsh": "node scripts/verify-dsh.mjs"
+    "verify:dsh": "node scripts/verify-dsh.mjs",
+    "ui:harness": "node scripts/ui-harness.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
