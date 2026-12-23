@@ -35,6 +35,14 @@ import type {
 
 type PlainObject = Record<string, unknown>
 
+const REQUEST_FIELDS: ReadonlySet<string> = new Set(['capability', 'agent', 'lineage'])
+const AGENT_FIELDS: ReadonlySet<string> = new Set(['role', 'sessionId', 'preset'])
+const LINEAGE_FIELDS: ReadonlySet<string> = new Set(['sessionId', 'origin', 'parentSession'])
+
+function hasUnknownField(obj: PlainObject, allowed: ReadonlySet<string>): boolean {
+  return Object.keys(obj).some(key => !allowed.has(key))
+}
+
 interface Candidate {
   readonly source: 'rule' | 'default'
   readonly action: Action
@@ -131,6 +139,9 @@ function validateRequest(
   if (!isPlainObject(rawRequest)) {
     return { ok: false, decision: errorDecision('error_request_invalid', 'Tool request must be an object') }
   }
+  if (hasUnknownField(rawRequest, REQUEST_FIELDS)) {
+    return { ok: false, decision: errorDecision('error_request_invalid', 'Tool request has unknown fields') }
+  }
   const snapshot = snapshotCapability(rawRequest.capability)
   if (!snapshot.ok) {
     return {
@@ -144,6 +155,9 @@ function validateRequest(
   const rawAgent = rawRequest.agent
   if (!isPlainObject(rawAgent)) {
     return { ok: false, decision: errorDecision('error_request_invalid', 'Tool request must include an agent') }
+  }
+  if (hasUnknownField(rawAgent, AGENT_FIELDS)) {
+    return { ok: false, decision: errorDecision('error_request_invalid', 'Agent has unknown fields') }
   }
   const role = rawAgent.role
   if (role !== 'main' && role !== 'subagent' && role !== 'unknown') {
@@ -182,6 +196,7 @@ function validateRequest(
   for (const node of rawRequest.lineage) {
     if (
       !isPlainObject(node)
+      || hasUnknownField(node, LINEAGE_FIELDS)
       || typeof node.sessionId !== 'string'
       || (hasValue(node, 'origin') && typeof node.origin !== 'string')
       || (hasValue(node, 'parentSession') && typeof node.parentSession !== 'string')

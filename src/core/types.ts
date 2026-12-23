@@ -174,9 +174,6 @@ export interface AgentSubject {
   readonly role: AgentRole
   readonly sessionId: string
   readonly preset?: string
-  readonly origin?: string
-  readonly parentSession?: string
-  readonly delegationDepth?: number
 }
 
 export interface LineageNode {

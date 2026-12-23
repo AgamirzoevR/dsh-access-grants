@@ -675,6 +675,10 @@ test('invalid policies, requests, grants and clock fail closed', () => {
     [call('read', 'read', [], { role: 'admin', sessionId: 'root' }, MAIN_LINEAGE), 'error_request_invalid'],
     [call('read', 'read', [], { role: 'main', sessionId: '' }, []), 'error_request_invalid'],
     [{ capability: request.capability, agent: MAIN, lineage: 'nope' }, 'error_request_invalid'],
+    [{ capability: request.capability, agent: MAIN, lineage: MAIN_LINEAGE, extra: true }, 'error_request_invalid'],
+    [{ capability: request.capability, agent: { ...MAIN, origin: 'subagent' }, lineage: MAIN_LINEAGE }, 'error_request_invalid'],
+    [{ capability: { ...request.capability, extra: true }, agent: MAIN, lineage: MAIN_LINEAGE }, 'error_request_invalid'],
+    [{ capability: request.capability, agent: MAIN, lineage: [{ sessionId: 'root', extra: true }] }, 'error_request_invalid'],
   ];
   for (const [badRequest, code] of requestCases) {
     const result = evalCall(policy, badRequest);
