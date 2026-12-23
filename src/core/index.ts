@@ -16,3 +16,52 @@ export {
   type PathResult,
   type PatternErrorCode,
 } from './path.ts'
+
+export { MAX_TTL_MS, parseDurationMs } from './duration.ts'
+
+export {
+  ACTION_STRICTNESS,
+  POLICY_LIMITS,
+  isAction,
+  isValidAgentSelector,
+  isValidToolName,
+  parsePolicyJson,
+  strictestAction,
+  validatePolicy,
+} from './policy.ts'
+
+export type {
+  Action,
+  AgentRole,
+  AgentSelector,
+  AgentSubject,
+  CapabilityRequest,
+  Decision,
+  DecisionReason,
+  DecisionReasonCode,
+  DecisionSource,
+  EvaluateRequest,
+  Grant,
+  GrantBounds,
+  GrantCapability,
+  GrantScope,
+  GrantSource,
+  GrantStatus,
+  GrantTtl,
+  LineageNode,
+  LocalizedText,
+  MatchedRule,
+  Policy,
+  PolicyEffect,
+  PolicyMatch,
+  PolicyParseResult,
+  PolicyRule,
+  PolicyValidationCode,
+  RuleTightening,
+  SessionProfile,
+  SessionSettings,
+  SettingsValidationCode,
+  ToolEffect,
+  ValidationIssue,
+  ValidationParams,
+} from './types.ts'
