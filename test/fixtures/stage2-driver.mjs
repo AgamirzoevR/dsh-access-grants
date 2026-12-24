@@ -4,12 +4,15 @@
  * Runs inside the real DSH 0.3.0-rc.4 composition and exercises the full
  * server contour: allow/deny/ask approval, grant TTL/uses/revocation,
  * subagent inheritance, session settings, owner-only Remote, audit, headless
- * fail-closed behavior, policy validation/save/reload, corrupt policy recovery
- * and workspace policy rejection. It writes JSON to STAGE2_REPORT.
+ * fail-closed behavior, policy validation/save/reload, corrupt policy recovery,
+ * workspace policy rejection and path resolution through a deterministic
+ * workspace directory junction escaping outside or targeting a denied real
+ * path. It writes JSON to STAGE2_REPORT.
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { realpathSync } from 'node:fs'
+import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 export const name = 'stage2-driver'
@@ -640,6 +643,89 @@ async function run(ctx, reportPath, control) {
           `audit missing workspace policy error: ${JSON.stringify(audit)}`)
         return { policyError: snap.policy.error }
       })
+      await writeReport(reportPath, {
+        ok: checks.every(item => item.ok),
+        scenario,
+        checks,
+        bodyCalls,
+      })
+      return
+    }
+
+    if (scenario === 'path-resolution') {
+      const escapeLink = path.join(workspace, 'src', 'escape-link')
+      let fixtureInfo
+      try {
+        fixtureInfo = await lstat(escapeLink)
+      } catch (error) {
+        throw new Error(`deterministic path-resolution fixture is missing at ${escapeLink}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      assert(fixtureInfo.isSymbolicLink(), `path-resolution fixture at ${escapeLink} must be a symlink/junction`)
+      const realOutside = realpathSync.native(path.join(path.dirname(workspace), 'outside')).replaceAll('\\', '/')
+      const rootId = `stage2-path-resolution-${randomUUID()}`
+      rootHandle = await ctx.agents.create({ sessionId: rootId, meta: { cwd: workspace } })
+      const rootAgent = rootHandle.agent
+
+      async function findDecision(predicate) {
+        const audit = await remoteRequest('audit', { limit: 200 })
+        assert(audit.ok === true && Array.isArray(audit.entries), `audit failed: ${JSON.stringify(audit)}`)
+        return [...audit.entries].reverse().find(predicate)
+      }
+
+      await check('ordinary workspace path call still succeeds', async () => {
+        control.enableAnswerer(false)
+        const before = bodyCalls.filter(name => name === 'ag_read').length
+        const allowed = await callTool(rootAgent, 'ag_read', { file_path: 'src/app.ts' })
+        expectSuccess(allowed, 'ag_read', 'ordinary workspace read')
+        assert(bodyCalls.filter(name => name === 'ag_read').length === before + 1, 'ordinary read body must execute')
+        const entry = await findDecision(item =>
+          item?.type === 'decision'
+          && item.tool === 'ag_read'
+          && item.action === 'allow'
+          && item.phase === 'pre-execute'
+          && item.ruleId === 'allow-read')
+        assert(entry !== undefined, 'audit missing allow-read decision')
+      })
+
+      await check('junction escaping the workspace is denied by real-path evaluation', async () => {
+        control.enableAnswerer(false)
+        const before = bodyCalls.filter(name => name === 'ag_read').length
+        const denied = await callTool(rootAgent, 'ag_read', { file_path: 'src/escape-link/outside.txt' })
+        expectDenied(denied, 'ACCESS_GRANTS_DENIED', 'junction escape')
+        assert(bodyCalls.filter(name => name === 'ag_read').length === before, 'denied escape body must not execute')
+        const entry = await findDecision(item =>
+          item?.type === 'decision'
+          && item.tool === 'ag_read'
+          && item.action === 'deny'
+          && item.phase === 'pre-execute'
+          && typeof item.explanation === 'string'
+          && item.explanation.includes('Resolved real paths:'))
+        assert(entry !== undefined, 'audit missing deny explanation with resolved path')
+        const expectedNote = `Resolved real paths: src/escape-link/outside.txt -> ${realOutside}/outside.txt`
+        assert(entry.explanation.includes(expectedNote), `explanation must map lexical path to real outside path: ${entry.explanation}`)
+        return { explanation: entry.explanation }
+      })
+
+      await check('junction to an explicitly denied real path is denied by the real-path rule', async () => {
+        control.enableAnswerer(false)
+        const before = bodyCalls.filter(name => name === 'ag_read').length
+        const denied = await callTool(rootAgent, 'ag_read', { file_path: 'src/escape-link/protected.txt' })
+        expectDenied(denied, 'ACCESS_GRANTS_DENIED', 'junction denied real path')
+        assert(denied.summary.content.includes('deny-protected'), `expected deny-protected rule in denial: ${denied.summary.content}`)
+        assert(bodyCalls.filter(name => name === 'ag_read').length === before, 'denied protected body must not execute')
+        const entry = await findDecision(item =>
+          item?.type === 'decision'
+          && item.tool === 'ag_read'
+          && item.action === 'deny'
+          && item.phase === 'pre-execute'
+          && item.ruleId === 'deny-protected')
+        assert(entry !== undefined, 'audit missing deny-protected decision')
+        assert(entry.source === 'rule', `deny-protected source must be rule: ${JSON.stringify(entry)}`)
+        const expectedNote = `Resolved real paths: src/escape-link/protected.txt -> ${realOutside}/protected.txt`
+        assert(typeof entry.explanation === 'string' && entry.explanation.includes(expectedNote), `deny explanation must map lexical path to denied real path: ${entry.explanation}`)
+        return { explanation: entry.explanation }
+      })
+
       await writeReport(reportPath, {
         ok: checks.every(item => item.ok),
         scenario,
