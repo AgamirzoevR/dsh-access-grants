@@ -97,6 +97,30 @@ const EXPIRING_SOON_MS = 5 * 60_000
 const ACTIONS: readonly Action[] = ['allow', 'ask', 'deny']
 const DURATION_PATTERN = /^([1-9][0-9]{0,8})(ms|s|m|h|d)$/
 
+/** Safe deny-by-default draft for the first-run policy editor (never auto-saved). */
+export function defaultPolicyDraft(tenantId: string): string {
+  const tenant = tenantId.trim().length > 0 ? tenantId : 'personal'
+  return `${JSON.stringify({
+    version: 1,
+    tenantId: tenant,
+    defaultAction: 'deny',
+    rules: [],
+    sessionProfiles: [],
+  }, null, 2)}\n`
+}
+
+/** Initial editor text: loaded text, or a safe deny-by-default first-run draft. */
+export function initialPolicyEditorText(
+  view: Pick<PolicyView, 'text' | 'policy' | 'error'>,
+  tenantId: string,
+): string {
+  const source = view.text ?? ''
+  if (source === '' && view.policy === null && (view.error === null || view.error.code === 'policy.read_failed')) {
+    return defaultPolicyDraft(tenantId)
+  }
+  return source
+}
+
 /** Remaining uses of a grant, preferring the host-computed snapshot value. */
 export function grantRemainingUses(grant: GrantView): number {
   if (typeof grant.remainingUses === 'number' && Number.isFinite(grant.remainingUses)) {

@@ -26,6 +26,7 @@ import {
   auditField,
   auditTypeLabel,
   effectLabel,
+  initialPolicyEditorText,
   errorText,
   formatDateTime,
   formatRemaining,
@@ -195,6 +196,11 @@ function PolicyEditor(props: {
   const currentError = hostError ?? policyView?.error ?? null
   const currentIssues = currentError === null ? [] : issues.length > 0 ? issues : (currentError.issues ?? [])
   const showNoPolicy = policyView !== null && policyView.policy === null && policyView.error === null
+  const showFirstRunDraft = policyView !== null
+    && policyView.text === null
+    && policyView.policy === null
+    && (policyView.error === null || policyView.error.code === 'policy.read_failed')
+    && text.trim().length > 0
   return (
     <section className="ag-card" data-access-grants="policy-editor">
       <div className="ag-row ag-row--between">
@@ -243,6 +249,7 @@ function PolicyEditor(props: {
         </Alert>
       ) : null}
       {showNoPolicy ? <Alert kind="warn">{t('settings.policy.noPolicy')}</Alert> : null}
+      {showFirstRunDraft ? <Alert kind="warn">{t('settings.policy.firstRunDraft')}</Alert> : null}
       {loadError === null ? null : <Alert kind="error">{errorText(loadError, t)}</Alert>}
       {currentError === null ? null : (
         <Alert kind="error">
@@ -596,9 +603,9 @@ function SettingsPageView(props: SettingsPageProps & { readonly sessions: readon
         if (cancelled) return
         setTenantId(snapshot.tenantId)
         setPolicyView(snapshot.policy)
-        const source = snapshot.policy.text ?? ''
-        setText(source)
-        setBaseline(source)
+        const initialText = initialPolicyEditorText(snapshot.policy, snapshot.tenantId)
+        setText(initialText)
+        setBaseline(initialText)
         setLoadError(null)
       } catch (error: unknown) {
         if (!cancelled) setLoadError(error)
