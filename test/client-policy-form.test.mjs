@@ -643,6 +643,7 @@ test('policy-form module imports only pure core types and no UI/runtime layers',
   const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
   const specifiers = [...code.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)].map(match => match[1]);
   assert.ok(specifiers.length > 0, 'expected a type-only import from core');
+  assert.match(code, /\bimport\s+type\s*\{/, 'policy-form.ts must only import core types');
   for (const specifier of specifiers) {
     assert.ok(
       specifier.startsWith('../core/'),

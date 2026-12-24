@@ -56,6 +56,7 @@ export interface ProfileFormState {
 }
 
 export interface PolicyFormState {
+  /** Read-only tenant from the config/snapshot; `policyFromForm` takes it from its argument. */
   readonly tenantId: string
   readonly defaultAction: Action
   readonly rules: readonly RuleFormState[]
@@ -200,32 +201,34 @@ export function policyJsonFromForm(form: PolicyFormState, tenantId: string): str
   return `${JSON.stringify(policyFromForm(form, tenantId), null, 2)}\n`
 }
 
-const RULE_FORM_FIELDS: ReadonlyMap<string, boolean> = new Map([
-  ['id', false],
-  ['action', false],
-  ['match', false],
-  ['match.tools', true],
-  ['match.effects', true],
-  ['match.paths', true],
-  ['match.agents', true],
-  ['grant', false],
-  ['grant.ttl', true],
-  ['grant.maxTtl', false],
-  ['grant.maxUses', false],
-  ['grant.subagents', false],
-  ['grant.agents', true],
-  ['grant.scopes', true],
+type FormFieldKind = 'single' | 'list'
+
+const RULE_FORM_FIELDS: ReadonlyMap<string, FormFieldKind> = new Map([
+  ['id', 'single'],
+  ['action', 'single'],
+  ['match', 'single'],
+  ['match.tools', 'list'],
+  ['match.effects', 'list'],
+  ['match.paths', 'list'],
+  ['match.agents', 'list'],
+  ['grant', 'single'],
+  ['grant.ttl', 'list'],
+  ['grant.maxTtl', 'single'],
+  ['grant.maxUses', 'single'],
+  ['grant.subagents', 'single'],
+  ['grant.agents', 'list'],
+  ['grant.scopes', 'list'],
 ])
 
-const PROFILE_FORM_FIELDS: ReadonlyMap<string, boolean> = new Map([
-  ['id', false],
-  ['title', false],
-  ['title.en', false],
-  ['title.ru', false],
-  ['defaultAction', false],
-  ['rules', true],
-  ['rules.ruleId', true],
-  ['rules.action', true],
+const PROFILE_FORM_FIELDS: ReadonlyMap<string, FormFieldKind> = new Map([
+  ['id', 'single'],
+  ['title', 'single'],
+  ['title.en', 'single'],
+  ['title.ru', 'single'],
+  ['defaultAction', 'single'],
+  ['rules', 'list'],
+  ['rules.ruleId', 'list'],
+  ['rules.action', 'list'],
 ])
 
 interface ParsedIndexedPath {
@@ -278,20 +281,18 @@ function parseIndexedPath(path: string, root: 'rules' | 'sessionProfiles'): Pars
 function locationFromParsed(
   target: 'rule' | 'profile',
   parsed: ParsedIndexedPath,
-  fields: ReadonlyMap<string, boolean>,
+  fields: ReadonlyMap<string, FormFieldKind>,
 ): PolicyIssueLocation | null {
-  if (parsed.field === '') {
-    return {
-      target,
-      ...(parsed.index === null ? {} : { index: parsed.index }),
-    }
-  }
-  const allowsItem = fields.get(parsed.field)
-  if (allowsItem === undefined) return null
-  if (parsed.itemIndex !== null && !allowsItem) return null
-  return {
+  const base: PolicyIssueLocation = {
     target,
     ...(parsed.index === null ? {} : { index: parsed.index }),
+  }
+  if (parsed.field === '') return base
+  const kind = fields.get(parsed.field)
+  if (kind === undefined) return null
+  if (parsed.itemIndex !== null && kind !== 'list') return null
+  return {
+    ...base,
     field: parsed.field,
     ...(parsed.itemIndex === null ? {} : { itemIndex: parsed.itemIndex }),
   }
