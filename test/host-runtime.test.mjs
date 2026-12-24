@@ -2,7 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync } from 'node:fs';
+import {
+  lstatSync,
+  mkdtempSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { PolicyManager } from '../src/host/policy-manager.ts';
 import { TenantStore } from '../src/host/tenant-store.ts';
 import { AuditLog } from '../src/host/audit-log.ts';
@@ -10,7 +19,7 @@ import { Runtime, auditPolicyEvent } from '../src/host/runtime.ts';
 import { resolveHostConfig } from '../src/host/config.ts';
 
 function tempRoot() {
-  return mkdtempSync(path.join(os.tmpdir(), 'dsh-grants-runtime-'));
+  return realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'dsh-grants-runtime-')));
 }
 
 function policyObject(overrides = {}) {
@@ -42,15 +51,31 @@ function policyObject(overrides = {}) {
   };
 }
 
+let defaultHeaderCwd = 'C:/workspace';
+
 function header(sessionId, overrides = {}) {
   return {
     version: 4,
     id: sessionId,
     createdAt: 1,
-    cwd: 'C:/workspace',
+    cwd: defaultHeaderCwd,
     isSeeded: false,
     ...overrides,
   };
+}
+
+function policyWithRules(rules, overrides = {}) {
+  return policyObject({ rules, sessionProfiles: [], ...overrides });
+}
+
+function linkDirectory(target, link) {
+  symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(lstatSync(link).isSymbolicLink(), true, `directory link was not created: ${link}`);
+}
+
+function replaceDirectoryLink(target, link) {
+  unlinkSync(link);
+  linkDirectory(target, link);
 }
 
 function agentFor(sessionId, headerOverrides = {}) {
@@ -76,6 +101,8 @@ function setup(overrides = {}) {
   const workspace = path.join(root, 'workspace');
   const policyDir = path.join(root, 'policy');
   const dataDir = path.join(root, 'data');
+  const previousHeaderCwd = defaultHeaderCwd;
+  defaultHeaderCwd = workspace;
   mkdirSync(workspace, { recursive: true });
   mkdirSync(policyDir, { recursive: true });
   const policyPath = path.join(policyDir, 'policy.json');
@@ -132,6 +159,7 @@ function setup(overrides = {}) {
   const addHeader = (sessionHeader) => headers.set(sessionHeader.id, sessionHeader);
   const cleanup = () => {
     policy.dispose();
+    defaultHeaderCwd = previousHeaderCwd;
     rmSync(root, { recursive: true, force: true });
   };
   return {
@@ -207,7 +235,7 @@ test('pre-execute deny rules, deny-invariants, missing identity and unknown tool
       id: 's-bad-header',
       session: {
         id: 's-bad-header',
-        header: { version: 4, id: 's-bad-header', createdAt: 1, isSeeded: 'no', cwd: 'C:/workspace' },
+        header: { version: 4, id: 's-bad-header', createdAt: 1, isSeeded: 'no', cwd: defaultHeaderCwd },
       },
     };
     const badHeader = await env.runtime.preExecute(execFor(badHeaderAgent, 'read', { file_path: 'src/a.ts' }), env.next);
@@ -811,10 +839,8 @@ test('audit write failure and corrupt storage never turn into allow', async () =
 });
 
 test('cold parent headers resolve subagent lineage in pre-execute and cache for guard', async () => {
-  const rootHeader = header('s-root');
-  const childHeader = header('s-child', { origin: 'subagent', parentSession: 's-root' });
-  const headers = new Map([['s-child', childHeader]]);
-  const coldHeaders = new Map([['s-root', rootHeader]]);
+  const headers = new Map();
+  const coldHeaders = new Map();
   const coldCalls = [];
   const env = setup({
     runtimeOptions: {
@@ -829,6 +855,10 @@ test('cold parent headers resolve subagent lineage in pre-execute and cache for 
     },
   });
   try {
+    const rootHeader = header('s-root');
+    const childHeader = header('s-child', { origin: 'subagent', parentSession: 's-root' });
+    headers.set('s-child', childHeader);
+    coldHeaders.set('s-root', rootHeader);
     const issued = env.runtime.issueGrant({
       sessionId: 's-root',
       ruleId: 'edit-ask',
@@ -850,9 +880,8 @@ test('cold parent headers resolve subagent lineage in pre-execute and cache for 
 });
 
 test('pre-execute refreshes the clock after an asynchronous cold-header lookup', async () => {
-  const rootHeader = header('s-root');
-  const childHeader = header('s-child', { origin: 'subagent', parentSession: 's-root' });
-  const headers = new Map([['s-child', childHeader]]);
+  const headers = new Map();
+  let rootHeader;
   let clockShift = null;
   const env = setup({
     runtimeOptions: {
@@ -867,6 +896,9 @@ test('pre-execute refreshes the clock after an asynchronous cold-header lookup',
     },
   });
   try {
+    rootHeader = header('s-root');
+    const childHeader = header('s-child', { origin: 'subagent', parentSession: 's-root' });
+    headers.set('s-child', childHeader);
     const issued = env.runtime.issueGrant({
       sessionId: 's-root',
       ruleId: 'edit-ask',
@@ -1180,6 +1212,593 @@ test('invalid header cwd, overlapping state dir and side/rewind origins fail clo
     );
     assert.equal(side.kind, 'deny');
     assert.equal(side.info?.code, 'APPROVAL_UNAVAILABLE');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('junction escaping the workspace is denied despite matching an allow rule', async () => {
+  const env = setup();
+  try {
+    const outside = path.join(env.root, 'outside');
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(path.join(outside, 'secret.txt'), 'TOP-SECRET-CONTENT');
+    mkdirSync(path.join(env.workspace, 'src'), { recursive: true });
+    linkDirectory(outside, path.join(env.workspace, 'src', 'escape'));
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+
+    const exec = execFor(agent, 'read', { file_path: 'src/escape/secret.txt' }, 'escape-1');
+    const decision = await env.runtime.preExecute(exec, env.next);
+    assert.equal(decision.kind, 'deny');
+    assert.equal(decision.info?.code, 'ACCESS_GRANTS_DENIED');
+    assert.equal(env.calledNext.length, 0);
+    const guard = env.runtime.guard(exec);
+    assert.equal(typeof guard, 'string');
+    assert.match(guard, /ACCESS_GRANTS_DENIED/);
+
+    const decisions = env.audit.readRecent(50).entries.filter(entry => entry.type === 'decision');
+    const denied = decisions.find(entry => entry.phase === 'pre-execute' && entry.action === 'deny');
+    assert.ok(denied);
+    assert.equal(denied.source, 'default');
+    assert.match(denied.explanation, /Resolved real paths/);
+    assert.match(denied.explanation, /secret\.txt/);
+    assert.doesNotMatch(JSON.stringify(denied), /TOP-SECRET-CONTENT/);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('junction into a denied workspace directory is denied by the real path rule', async () => {
+  const env = setup({
+    policy: policyWithRules([
+      { id: 'read-src', match: { tools: ['read'], paths: ['src/**'] }, action: 'allow' },
+      { id: 'secrets-deny', match: { paths: ['secrets/**'] }, action: 'deny' },
+    ]),
+  });
+  try {
+    mkdirSync(path.join(env.workspace, 'src'), { recursive: true });
+    mkdirSync(path.join(env.workspace, 'secrets'), { recursive: true });
+    writeFileSync(path.join(env.workspace, 'secrets', 'data.txt'), 'lock');
+    linkDirectory(path.join(env.workspace, 'secrets'), path.join(env.workspace, 'src', 'link'));
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+
+    const decision = await env.runtime.preExecute(
+      execFor(agent, 'read', { file_path: 'src/link/data.txt' }, 'deny-real'),
+      env.next,
+    );
+    assert.equal(decision.kind, 'deny');
+    assert.equal(decision.info?.code, 'ACCESS_GRANTS_DENIED');
+    assert.match(decision.reason, /secrets-deny/);
+    assert.equal(env.calledNext.length, 0);
+
+    const decisions = env.audit.readRecent(50).entries.filter(entry => entry.type === 'decision' && entry.phase === 'pre-execute');
+    const denied = decisions.at(-1);
+    assert.equal(denied.action, 'deny');
+    assert.equal(denied.source, 'rule');
+    assert.equal(denied.ruleId, 'secrets-deny');
+    assert.match(denied.explanation, /Resolved real paths: src\/link\/data\.txt -> secrets\/data\.txt/);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('deny rule on the link path beats allow rule on the real target', async () => {
+  const env = setup({
+    policy: policyWithRules([
+      { id: 'read-real', match: { tools: ['read'], paths: ['real/**'] }, action: 'allow' },
+      { id: 'deny-alias', match: { tools: ['read'], paths: ['alias/**'] }, action: 'deny' },
+    ]),
+  });
+  try {
+    mkdirSync(path.join(env.workspace, 'real'), { recursive: true });
+    writeFileSync(path.join(env.workspace, 'real', 'data.txt'), 'data');
+    linkDirectory(path.join(env.workspace, 'real'), path.join(env.workspace, 'alias'));
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+
+    const decision = await env.runtime.preExecute(
+      execFor(agent, 'read', { file_path: 'alias/data.txt' }, 'deny-lexical'),
+      env.next,
+    );
+    assert.equal(decision.kind, 'deny');
+    assert.equal(decision.info?.code, 'ACCESS_GRANTS_DENIED');
+    assert.match(decision.reason, /deny-alias/);
+    assert.equal(env.calledNext.length, 0);
+
+    const denied = env.audit.readRecent(50).entries
+      .filter(entry => entry.type === 'decision' && entry.phase === 'pre-execute')
+      .at(-1);
+    assert.equal(denied.action, 'deny');
+    assert.equal(denied.source, 'rule');
+    assert.equal(denied.ruleId, 'deny-alias');
+    assert.match(denied.explanation, /Resolved real paths: alias\/data\.txt -> real\/data\.txt/);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('broken links, symlink loops and relative paths without cwd fail closed with PATH_RESOLUTION_FAILED', async () => {
+  const env = setup({
+    policy: policyWithRules([
+      { id: 'read-src', match: { tools: ['read'], paths: ['src/**'] }, action: 'allow' },
+      {
+        id: 'edit-ask',
+        match: { tools: ['edit'], paths: ['src/**'] },
+        action: 'ask',
+        grant: { ttl: ['15m'], maxUses: 2, subagents: true, scopes: ['call'] },
+      },
+    ]),
+  });
+  try {
+    mkdirSync(path.join(env.workspace, 'src'), { recursive: true });
+    linkDirectory(path.join(env.root, 'missing-target'), path.join(env.workspace, 'src', 'broken'));
+    const loopA = path.join(env.workspace, 'src', 'loop-a');
+    const loopB = path.join(env.workspace, 'src', 'loop-b');
+    linkDirectory(loopB, loopA);
+    linkDirectory(loopA, loopB);
+
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+    let asked = 0;
+    env.setAnswerer({
+      async ask() {
+        asked += 1;
+        throw new Error('approval must not be requested');
+      },
+    });
+    const issued = env.runtime.issueGrant({
+      sessionId: 's-1',
+      ruleId: 'edit-ask',
+      ttl: '15m',
+      capability: { tool: 'edit', effect: 'write', paths: ['src/broken/file.txt'] },
+    });
+    assert.equal(issued.ok, true);
+    assert.equal(env.store.getGrants('s-1')[0].usesUsed, 0);
+
+    const brokenExec = execFor(agent, 'edit', { file_path: 'src/broken/file.txt' }, 'broken-1');
+    const broken = await env.runtime.preExecute(brokenExec, env.next);
+    assert.equal(broken.kind, 'deny');
+    assert.equal(broken.info?.code, 'PATH_RESOLUTION_FAILED');
+    assert.equal(asked, 0);
+    assert.equal(env.calledNext.length, 0);
+    assert.equal(env.store.getGrants('s-1')[0].usesUsed, 0);
+    const guardBroken = env.runtime.guard(brokenExec);
+    assert.equal(typeof guardBroken, 'string');
+    assert.match(guardBroken, /PATH_RESOLUTION_FAILED/);
+    assert.equal(env.store.getGrants('s-1')[0].usesUsed, 0);
+
+    const decisions = env.audit.readRecent(100).entries.filter(entry => entry.type === 'decision');
+    const brokenAudit = decisions.find(entry => entry.phase === 'pre-execute' && entry.code === 'PATH_RESOLUTION_FAILED');
+    assert.ok(brokenAudit);
+    assert.equal(brokenAudit.action, 'deny');
+    assert.equal(brokenAudit.source, 'error');
+    assert.equal(brokenAudit.reasonCode, 'PATH_RESOLUTION_FAILED');
+    assert.equal(typeof brokenAudit.message, 'string');
+    assert.ok(brokenAudit.message.length > 0);
+
+    const loop = await env.runtime.preExecute(
+      execFor(agent, 'read', { file_path: 'src/loop-a/file.txt' }, 'loop-1'),
+      env.next,
+    );
+    assert.equal(loop.kind, 'deny');
+    assert.equal(loop.info?.code, 'PATH_RESOLUTION_FAILED');
+
+    const noCwdAgent = agentFor('s-nocwd', { cwd: undefined });
+    env.addHeader(noCwdAgent.session.header);
+    const relative = await env.runtime.preExecute(
+      execFor(noCwdAgent, 'read', { file_path: 'src/app.ts' }, 'relative-nocwd'),
+      env.next,
+    );
+    assert.equal(relative.kind, 'deny');
+    assert.equal(relative.info?.code, 'PATH_RESOLUTION_FAILED');
+    const guardRelative = env.runtime.guard(execFor(noCwdAgent, 'read', { file_path: 'src/app.ts' }, 'relative-nocwd'));
+    assert.equal(typeof guardRelative, 'string');
+    assert.match(guardRelative, /PATH_RESOLUTION_FAILED/);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('absolute paths resolve without cwd while missing cwd fails closed and opaque tools skip resolution', async () => {
+  const env = setup({
+    policy: policyWithRules([
+      { id: 'read-any', match: { tools: ['read'] }, action: 'allow' },
+      {
+        id: 'shell-ask',
+        match: { tools: ['bash'] },
+        action: 'ask',
+        grant: { ttl: ['15m'], maxUses: 1, subagents: false, agents: ['main'] },
+      },
+    ]),
+  });
+  try {
+    const absoluteTarget = path.join(env.workspace, 'abs.txt');
+    writeFileSync(absoluteTarget, 'absolute');
+    const absolutePath = absoluteTarget.replace(/\\/g, '/');
+
+    const noCwdAgent = agentFor('s-nocwd', { cwd: undefined });
+    env.addHeader(noCwdAgent.session.header);
+    const absoluteExec = execFor(noCwdAgent, 'read', { file_path: absolutePath }, 'abs-nocwd');
+    const absolute = await env.runtime.preExecute(absoluteExec, env.next);
+    assert.equal(absolute.kind, 'allow');
+    assert.equal(env.calledNext.length, 1);
+    assert.equal(env.runtime.guard(absoluteExec), undefined);
+
+    const relative = await env.runtime.preExecute(
+      execFor(noCwdAgent, 'read', { file_path: 'src/app.ts' }, 'relative-nocwd-2'),
+      env.next,
+    );
+    assert.equal(relative.kind, 'deny');
+    assert.equal(relative.info?.code, 'PATH_RESOLUTION_FAILED');
+
+    const missingCwdAgent = agentFor('s-missing-cwd', { cwd: path.join(env.root, 'missing-cwd') });
+    env.addHeader(missingCwdAgent.session.header);
+    const missingAbsolute = await env.runtime.preExecute(
+      execFor(missingCwdAgent, 'read', { file_path: absolutePath }, 'abs-missing-cwd'),
+      env.next,
+    );
+    assert.equal(missingAbsolute.kind, 'deny');
+    assert.equal(missingAbsolute.info?.code, 'PATH_RESOLUTION_FAILED');
+
+    env.setAnswerer(answerWith(question => labelByText(question, 'Allow once')));
+    const opaqueExec = execFor(missingCwdAgent, 'bash', { command: 'echo hi' }, 'opaque-missing-cwd');
+    const opaque = await env.runtime.preExecute(opaqueExec, env.next);
+    assert.equal(opaque.kind, 'allow');
+    assert.equal(env.calledNext.length, 2);
+    assert.equal(env.runtime.guard(opaqueExec), undefined);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('guard re-resolves junctions and catches a swap between pre-execute and guard', async () => {
+  const env = setup({
+    policy: policyWithRules([
+      { id: 'read-src', match: { tools: ['read'], paths: ['src/**'] }, action: 'allow' },
+      { id: 'read-allowed', match: { tools: ['read'], paths: ['allowed/**'] }, action: 'allow' },
+      { id: 'secrets-deny', match: { paths: ['secrets/**'] }, action: 'deny' },
+      {
+        id: 'edit-ask',
+        match: { tools: ['edit'], paths: ['src/**', 'allowed/**', 'allowed2/**'] },
+        action: 'ask',
+        grant: { ttl: ['15m'], maxUses: 1, subagents: false, scopes: ['call'] },
+      },
+    ]),
+  });
+  try {
+    for (const dir of ['src', 'allowed', 'allowed2', 'secrets']) {
+      mkdirSync(path.join(env.workspace, dir), { recursive: true });
+    }
+    for (const dir of ['allowed', 'allowed2', 'secrets']) {
+      writeFileSync(path.join(env.workspace, dir, 'notes.txt'), dir);
+    }
+    const link = path.join(env.workspace, 'src', 'link');
+    linkDirectory(path.join(env.workspace, 'allowed'), link);
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+
+    const readExec = execFor(agent, 'read', { file_path: 'src/link/notes.txt' }, 'swap-read');
+    const allowedDecision = await env.runtime.preExecute(readExec, env.next);
+    assert.equal(allowedDecision.kind, 'allow');
+    const preAllow = env.audit.readRecent(50).entries
+      .filter(entry => entry.type === 'decision' && entry.phase === 'pre-execute' && entry.action === 'allow')
+      .at(-1);
+    assert.ok(preAllow);
+    assert.match(preAllow.explanation, /read-src/);
+    assert.match(preAllow.explanation, /read-allowed/);
+    assert.match(preAllow.explanation, /Resolved real paths: src\/link\/notes\.txt -> allowed\/notes\.txt/);
+
+    replaceDirectoryLink(path.join(env.workspace, 'secrets'), link);
+    const swappedRead = env.runtime.guard(readExec);
+    assert.equal(typeof swappedRead, 'string');
+    assert.match(swappedRead, /ACCESS_GRANTS_DENIED/);
+    assert.match(swappedRead, /secrets-deny/);
+
+    replaceDirectoryLink(path.join(env.workspace, 'allowed'), link);
+    env.setAnswerer(answerWith(question => labelByText(question, 'Allow once')));
+    const editExec = execFor(agent, 'edit', { file_path: 'src/link/notes.txt' }, 'swap-once');
+    assert.equal((await env.runtime.preExecute(editExec, env.next)).kind, 'allow');
+    replaceDirectoryLink(path.join(env.workspace, 'allowed2'), link);
+    const swappedOnce = env.runtime.guard(editExec);
+    assert.equal(typeof swappedOnce, 'string');
+    assert.match(swappedOnce, /APPROVAL_NOT_COMPLETED/);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('approval for a changed real path shows the real path and suppresses TTL grants', async () => {
+  const env = setup({
+    policy: policyWithRules([
+      {
+        id: 'edit-ask',
+        match: { tools: ['edit'], paths: ['src/**', 'allowed/**'] },
+        action: 'ask',
+        grant: { ttl: ['200ms', '15m', 'session'], maxTtl: '1h', maxUses: 2, subagents: true, scopes: ['call', 'rule'] },
+      },
+    ]),
+  });
+  try {
+    mkdirSync(path.join(env.workspace, 'src'), { recursive: true });
+    mkdirSync(path.join(env.workspace, 'allowed'), { recursive: true });
+    writeFileSync(path.join(env.workspace, 'allowed', 'notes.txt'), 'notes');
+    linkDirectory(path.join(env.workspace, 'allowed'), path.join(env.workspace, 'src', 'link'));
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+
+    let question;
+    env.setAnswerer({
+      async ask(request) {
+        question = request.questions[0];
+        return { answers: [{ id: question.id, selected: [labelByText(question, 'Allow once')] }] };
+      },
+    });
+    const exec = execFor(agent, 'edit', { file_path: 'src/link/notes.txt' }, 'diff-once');
+    const decision = await env.runtime.preExecute(exec, env.next);
+    assert.equal(decision.kind, 'allow');
+    assert.equal(env.calledNext.length, 1);
+    assert.match(question.detail, /src\/link\/notes\.txt/);
+    assert.match(question.detail, /allowed\/notes\.txt/);
+    assert.match(question.detail, /Resolved paths: src\/link\/notes\.txt -> allowed\/notes\.txt/);
+    assert.deepEqual(question.accessGrantsApproval.paths, ['src/link/notes.txt']);
+    assert.deepEqual(question.accessGrantsApproval.options.map(option => option.kind), ['deny', 'once']);
+    assert.equal(question.options.length, 2);
+    assert.ok(question.options.every(option => !option.label.includes('Allow for') && !option.label.includes('end of session')));
+    assert.equal(env.store.getGrants('s-1').length, 0);
+    assert.equal(env.runtime.guard(exec), undefined);
+    const repeatGuard = env.runtime.guard(exec);
+    assert.equal(typeof repeatGuard, 'string');
+    assert.match(repeatGuard, /APPROVAL_NOT_COMPLETED/);
+
+    const auditEntries = env.audit.readRecent(100).entries;
+    const onceDecision = auditEntries.find(
+      entry => entry.type === 'decision' && entry.phase === 'pre-execute' && entry.code === 'approval_once',
+    );
+    assert.ok(onceDecision);
+    assert.match(onceDecision.explanation, /Resolved real paths/);
+    const guardDecision = auditEntries.find(
+      entry => entry.type === 'decision' && entry.phase === 'guard' && entry.code === 'approval_once',
+    );
+    assert.ok(guardDecision);
+    assert.match(guardDecision.explanation, /Resolved real paths/);
+
+    env.setAnswerer({
+      async ask(request) {
+        const current = request.questions[0];
+        assert.deepEqual(current.options.map(option => option.label), ['Deny', 'Allow once']);
+        return { answers: [{ id: current.id, selected: ['Allow for 15 minutes'] }] };
+      },
+    });
+    const ttlAttempt = await env.runtime.preExecute(
+      execFor(agent, 'edit', { file_path: 'src/link/notes.txt' }, 'diff-ttl'),
+      env.next,
+    );
+    assert.equal(ttlAttempt.kind, 'deny');
+    assert.equal(ttlAttempt.info?.code, 'APPROVAL_INVALID_OPTION');
+    assert.match(ttlAttempt.reason, /Resolved real paths/);
+    assert.equal(env.store.getGrants('s-1').length, 0);
+    assert.equal(env.calledNext.length, 1);
+    const ttlAudit = env.audit.readRecent(100).entries
+      .filter(entry => entry.type === 'decision' && entry.phase === 'pre-execute' && entry.code === 'APPROVAL_INVALID_OPTION')
+      .at(-1);
+    assert.ok(ttlAudit);
+    assert.equal(ttlAudit.action, 'deny');
+    assert.equal(ttlAudit.source, 'error');
+    assert.match(ttlAudit.message, /Resolved real paths: src\/link\/notes\.txt -> allowed\/notes\.txt/);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('approval for differing paths rejects suppressed TTL labels from any matched ask rule', async () => {
+  const env = setup({
+    policy: policyWithRules([
+      {
+        id: 'edit-allowed',
+        match: { tools: ['edit'], paths: ['allowed/**'] },
+        action: 'ask',
+        grant: { ttl: ['5m'], maxUses: 1, subagents: false, scopes: ['call'] },
+      },
+      {
+        id: 'edit-src',
+        match: { tools: ['edit'], paths: ['src/**'] },
+        action: 'ask',
+        grant: { ttl: ['15m'], maxUses: 1, subagents: false, scopes: ['call'] },
+      },
+    ]),
+  });
+  try {
+    mkdirSync(path.join(env.workspace, 'src'), { recursive: true });
+    mkdirSync(path.join(env.workspace, 'allowed'), { recursive: true });
+    writeFileSync(path.join(env.workspace, 'allowed', 'notes.txt'), 'allowed');
+    linkDirectory(path.join(env.workspace, 'allowed'), path.join(env.workspace, 'src', 'link'));
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+
+    let question;
+    env.setAnswerer({
+      async ask(request) {
+        question = request.questions[0];
+        return { answers: [{ id: question.id, selected: ['Allow for 15 minutes'] }] };
+      },
+    });
+    const decision = await env.runtime.preExecute(
+      execFor(agent, 'edit', { file_path: 'src/link/notes.txt' }, 'multi-ask-ttl'),
+      env.next,
+    );
+    assert.equal(decision.kind, 'deny');
+    assert.equal(decision.info?.code, 'APPROVAL_INVALID_OPTION');
+    assert.deepEqual(question.accessGrantsApproval.options.map(option => option.kind), ['deny', 'once']);
+    assert.deepEqual(question.options.map(option => option.label), ['Deny', 'Allow once']);
+    assert.equal(env.store.getGrants('s-1').length, 0);
+    assert.equal(env.calledNext.length, 0);
+
+    const approval = env.audit.readRecent(100).entries
+      .filter(entry => entry.type === 'approval')
+      .at(-1);
+    assert.ok(approval);
+    assert.equal(approval.code, 'APPROVAL_INVALID_OPTION');
+    assert.match(approval.detail, /Resolved real paths: src\/link\/notes\.txt -> allowed\/notes\.txt/);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('lexical grant does not allow a real path that resolves to a denied path', async () => {
+  const env = setup({
+    policy: policyWithRules([
+      {
+        id: 'edit-ask',
+        match: { tools: ['edit'], paths: ['src/**'] },
+        action: 'ask',
+        grant: { ttl: ['15m'], maxUses: 2, subagents: false, scopes: ['call'] },
+      },
+      { id: 'secrets-deny', match: { paths: ['secrets/**'] }, action: 'deny' },
+    ]),
+  });
+  try {
+    mkdirSync(path.join(env.workspace, 'src'), { recursive: true });
+    mkdirSync(path.join(env.workspace, 'secrets'), { recursive: true });
+    writeFileSync(path.join(env.workspace, 'secrets', 'notes.txt'), 'secret');
+    linkDirectory(path.join(env.workspace, 'secrets'), path.join(env.workspace, 'src', 'link'));
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+    const issued = env.runtime.issueGrant({
+      sessionId: 's-1',
+      ruleId: 'edit-ask',
+      ttl: '15m',
+      capability: { tool: 'edit', effect: 'write', paths: ['src/link/notes.txt'] },
+    });
+    assert.equal(issued.ok, true);
+    let asked = 0;
+    env.setAnswerer({
+      async ask() {
+        asked += 1;
+        throw new Error('approval must not be requested');
+      },
+    });
+
+    const exec = execFor(agent, 'edit', { file_path: 'src/link/notes.txt' }, 'lexical-grant-denied');
+    const decision = await env.runtime.preExecute(exec, env.next);
+    assert.equal(decision.kind, 'deny');
+    assert.equal(decision.info?.code, 'ACCESS_GRANTS_DENIED');
+    assert.match(decision.reason, /secrets-deny/);
+    assert.equal(asked, 0);
+    const guard = env.runtime.guard(exec);
+    assert.equal(typeof guard, 'string');
+    assert.match(guard, /ACCESS_GRANTS_DENIED/);
+    assert.equal(env.store.getGrants('s-1')[0].usesUsed, 0);
+    const decisionAudit = env.audit.readRecent(100).entries
+      .filter(entry => entry.type === 'decision' && entry.phase === 'pre-execute')
+      .at(-1);
+    assert.equal(decisionAudit.action, 'deny');
+    assert.equal(decisionAudit.source, 'rule');
+    assert.equal(decisionAudit.ruleId, 'secrets-deny');
+    assert.equal(decisionAudit.grantId, undefined);
+    assert.match(decisionAudit.explanation, /Resolved real paths: src\/link\/notes\.txt -> secrets\/notes\.txt/);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('lexical grant does not allow a real path that requires approval', async () => {
+  const env = setup({
+    policy: policyWithRules([
+      {
+        id: 'edit-ask',
+        match: { tools: ['edit'], paths: ['src/**', 'allowed/**'] },
+        action: 'ask',
+        grant: { ttl: ['15m'], maxUses: 2, subagents: false, scopes: ['call'] },
+      },
+    ]),
+  });
+  try {
+    mkdirSync(path.join(env.workspace, 'src'), { recursive: true });
+    mkdirSync(path.join(env.workspace, 'allowed'), { recursive: true });
+    writeFileSync(path.join(env.workspace, 'allowed', 'notes.txt'), 'allowed');
+    linkDirectory(path.join(env.workspace, 'allowed'), path.join(env.workspace, 'src', 'link'));
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+    const issued = env.runtime.issueGrant({
+      sessionId: 's-1',
+      ruleId: 'edit-ask',
+      ttl: '15m',
+      capability: { tool: 'edit', effect: 'write', paths: ['src/link/notes.txt'] },
+    });
+    assert.equal(issued.ok, true);
+
+    let asked = 0;
+    env.setAnswerer({
+      async ask(request) {
+        asked += 1;
+        const current = request.questions[0];
+        assert.match(current.detail, /allowed\/notes\.txt/);
+        assert.deepEqual(current.accessGrantsApproval.options.map(option => option.kind), ['deny', 'once']);
+        return { answers: [{ id: current.id, selected: [labelByText(current, 'Deny')] }] };
+      },
+    });
+    const deniedDecision = await env.runtime.preExecute(
+      execFor(agent, 'edit', { file_path: 'src/link/notes.txt' }, 'lexical-grant-ask-deny'),
+      env.next,
+    );
+    assert.equal(asked, 1);
+    assert.equal(deniedDecision.kind, 'deny');
+    assert.equal(deniedDecision.info?.code, 'APPROVAL_DENIED');
+    assert.equal(env.store.getGrants('s-1')[0].usesUsed, 0);
+
+    env.setAnswerer(answerWith(question => labelByText(question, 'Allow once')));
+    const onceExec = execFor(agent, 'edit', { file_path: 'src/link/notes.txt' }, 'lexical-grant-ask-once');
+    const onceDecision = await env.runtime.preExecute(onceExec, env.next);
+    assert.equal(onceDecision.kind, 'allow');
+    assert.equal(env.runtime.guard(onceExec), undefined);
+    assert.equal(env.store.getGrants('s-1')[0].usesUsed, 0);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('path resolution failure does not consume an existing one-time approval marker', async () => {
+  const env = setup({
+    policy: policyWithRules([
+      {
+        id: 'edit-ask',
+        match: { tools: ['edit'], paths: ['src/**', 'allowed/**'] },
+        action: 'ask',
+        grant: { ttl: ['15m'], maxUses: 1, subagents: false, scopes: ['call'] },
+      },
+    ]),
+  });
+  try {
+    mkdirSync(path.join(env.workspace, 'src'), { recursive: true });
+    mkdirSync(path.join(env.workspace, 'allowed'), { recursive: true });
+    writeFileSync(path.join(env.workspace, 'allowed', 'notes.txt'), 'allowed');
+    const link = path.join(env.workspace, 'src', 'link');
+    linkDirectory(path.join(env.workspace, 'allowed'), link);
+    const agent = agentFor('s-1');
+    env.addHeader(agent.session.header);
+    env.setAnswerer(answerWith(question => labelByText(question, 'Allow once')));
+
+    const exec = execFor(agent, 'edit', { file_path: 'src/link/notes.txt' }, 'marker-broken');
+    assert.equal((await env.runtime.preExecute(exec, env.next)).kind, 'allow');
+
+    replaceDirectoryLink(path.join(env.root, 'missing-target'), link);
+    const failedGuard = env.runtime.guard(exec);
+    assert.equal(typeof failedGuard, 'string');
+    assert.match(failedGuard, /PATH_RESOLUTION_FAILED/);
+    const failedAudit = env.audit.readRecent(100).entries
+      .filter(entry => entry.type === 'decision' && entry.phase === 'guard')
+      .at(-1);
+    assert.equal(failedAudit.action, 'deny');
+    assert.equal(failedAudit.source, 'error');
+    assert.equal(failedAudit.reasonCode, 'PATH_RESOLUTION_FAILED');
+
+    replaceDirectoryLink(path.join(env.workspace, 'allowed'), link);
+    assert.equal(env.runtime.guard(exec), undefined);
+    const repeat = env.runtime.guard(exec);
+    assert.equal(typeof repeat, 'string');
+    assert.match(repeat, /APPROVAL_NOT_COMPLETED/);
   } finally {
     env.cleanup();
   }

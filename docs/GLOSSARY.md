@@ -44,6 +44,14 @@ _Avoid_: Scope (без уточнения), target
 Что именно разрешает вызов: имя инструмента, семантический **Tool effect** и типизированные цели (нормализованные пути); снимок capability фиксируется в **Grant**.
 _Avoid_: Permission, operation
 
+**Lexical path** (RU: лексический путь):
+Нормализованный путь **Capability** до раскрытия ссылок (относительно `cwd` или абсолютный); именно по нему ядро строит лексическую **Decision** и снимок **Grant**.
+_Avoid_: Raw path, requested path
+
+**Real path / Resolved path** (RU: реальный путь):
+Канонический путь цели после `lstat`/`realpath` (с учётом symlink/junction, цепочек ссылок и симлинк-предков/cwd); выражается относительно реального `cwd`, если цель внутри него, иначе абсолютно. Используется для второй оценки **Capability** и пометки `Resolved real paths` в аудите; при ошибке разрешения вызов отклоняется с `PATH_RESOLUTION_FAILED`.
+_Avoid_: Target path, canonical link
+
 **Tool effect** (RU: эффект инструмента):
 Семантический эффект вызова: `read`, `write`, `delete`, `execute`, `network` или `unknown`; неизвестный инструмент имеет эффект `unknown` и требует явного правила по имени инструмента.
 _Avoid_: Action (для эффекта), category
