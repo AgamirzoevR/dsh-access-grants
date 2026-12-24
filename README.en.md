@@ -18,6 +18,7 @@ The effective permission is the intersection of tenant policy and session rights
 - **Approval card**: “Deny / Allow once / TTL options from the rule / Until end of session”; safe default is “Allow once”; EN/RU; foreign or unmarked questions fall back to DSH's generic card.
 - **Settings → Access grants**: JSON policy editor with server-side validation and field-path errors, saving only to the configured policy path, reload preserving the last valid policy on errors, profiles table, session grants table with revocation, and audit viewer.
 - **Host runtime**: `tools/pre-execute` returns `allow` / `deny` / a blocking `userQuestions.ask` for `ask`; `ctx.tools.guard` synchronously re-checks policy, identity and grant and atomically consumes a use. `deny` is hard, and a grant replaces only `ask` and is re-evaluated against the current policy.
+- **Path resolution (symlink/realpath)**: path-bearing calls evaluate both lexical and real (`lstat`/`realpath`) forms; a symlink/junction outside the workspace or to a denied path cannot bypass rules (`deny` on either form wins), and broken links/loops, a relative path without `cwd` or an invalid `cwd` fail closed with `PATH_RESOLUTION_FAILED`.
 - **Subagents and resume**: `origin === 'subagent'` plus the `parentSession` chain; inheritance only with `grant.subagents: true` and never wider than the parent; forks/`side`/`rewind` start clean; grants survive restart and `resume`.
 - **Fail closed**: unknown identity, missing/invalid policy, corrupt storage, audit failure, missing answerer, cancelled/timed-out approval, and expired/revoked/exhausted grants all resolve to `deny`.
 - **Owner-only Remote**: the `accessGrants` namespace (11 methods) is owner-only via the gateway plus `principalOf` defense in depth; the model and tools cannot create grants, change policy or read audit.
@@ -173,6 +174,7 @@ Key semantics (details in `docs/adr/0002`–`0004`):
 - State: `<dataDir>/state.json` — strict versioned JSON with grants and session settings; atomic temp file + `fsync` + `rename`, mode `0600` (file) and `0700` (directory) where POSIX modes are supported; corrupt/foreign/oversized files put the store into fail-closed state.
 - Audit: `<dataDir>/audit.jsonl` — append-only JSONL of decisions, approvals, grant issue/use/revoke/expiry, policy load/errors, settings and storage errors; secret-looking keys are recursively redacted (`[REDACTED]`) and long strings are bounded. An audit write failure turns `allow` into `deny`; see [`docs/AUDIT.md`](docs/AUDIT.md).
 - Policy/state files are forbidden inside workspaces (lexical and realpath checks, symlink protection); host file reads do not follow symlinks (`O_NOFOLLOW` where supported).
+- Tool-call paths: path-bearing capabilities are evaluated both lexically and by real path, and `guard` resolves them again; opaque pathless tools (`bash`, web tools), the residual TOCTOU window between `guard` and execution, and lexical `..` normalization before link resolution are documented in [`docs/SECURITY.md`](docs/SECURITY.md).
 - Policies are never executed: only `JSON.parse` and a strict schema. `src/` forbids network, `fetch`, WebSocket, telemetry, `child_process`, `eval`, `new Function`, dynamic `import()`/`require()` and native modules; enforced by `check:banned-apis`, `check:zero-deps`, `check:client-bundle`.
 - Boundaries and known limitations are documented honestly in [`docs/SECURITY.md`](docs/SECURITY.md): `tools/pre-execute`/`guard` checking has a TOCTOU window, `shell`/`run_code` are opaque, the plugin is not an OS sandbox and does not restrict network, `session` grants live until revoked/exhausted/cleaned up (DSH has no distinct session-end event), and the DOM Settings transition bridge depends on DSH markup and degrades silently.
 
@@ -185,7 +187,7 @@ Key semantics (details in `docs/adr/0002`–`0004`):
 
 ```sh
 npm run check              # typecheck + test + build + zero-deps + banned-apis + core + locale + client-bundle
-npm run verify:dsh         # real DSH 0.3.0-rc.4 composition check (build first; DSH_CLI overrides path)
+npm run verify:dsh         # real DSH 0.3.0-rc.4 composition check: main+resume, bad-policy, workspace-policy, path-resolution (build first; DSH_CLI overrides path)
 npm run ui:harness         # isolated DSH 0.3.0-rc.4 Web UI profile with ui-driver for manual/browser e2e
 npm run typecheck          # TypeScript only
 npm test                   # node --test test/*.test.mjs
