@@ -10,6 +10,7 @@
 
 import { randomUUID } from 'node:crypto'
 import {
+  ACTION_STRICTNESS,
   checkGrantAgainstRule,
   evaluate,
   grantStatus,
@@ -26,6 +27,7 @@ import {
   type GrantCapability,
   type GrantStatus,
   type LineageNode,
+  type MatchedRule,
   type Policy,
   type PolicyRule,
   type SessionSettings,
@@ -55,6 +57,7 @@ import type { PolicyEvent, PolicyHostError, PolicyLoadResult, PolicyManager, Pol
 import { isInsideRoot, realpathLoose } from './policy-manager.ts'
 import type { StoreError, TenantStore } from './tenant-store.ts'
 import { extractCapability } from './capability.ts'
+import { resolveCapabilityPaths, type ResolvedCapabilityPaths } from './path-resolution.ts'
 import { hasOnlyFields, isPlainRecord, isValidSessionId as validSessionId, messageOf } from './validation.ts'
 
 const PLUGIN_ID = 'dsh-access-grants' as const
@@ -128,6 +131,7 @@ interface EvaluationContext {
   readonly policyHash: string
   readonly identity: ResolvedIdentity
   readonly capability: GrantCapability
+  readonly resolution: ResolvedCapabilityPaths | null
   readonly agent: AgentSubject
   readonly lineage: readonly LineageNode[]
   readonly grants: readonly Grant[]
@@ -146,6 +150,7 @@ type EvaluationOutcome =
 interface OneTimeMarker {
   readonly sessionId: string
   readonly capabilityKey: string
+  readonly realCapabilityKey: string | null
   readonly expiresAt: number
   readonly tool: string
 }
@@ -297,6 +302,127 @@ function capabilityKey(capability: GrantCapability): string {
   return JSON.stringify([capability.tool, capability.effect, capability.paths])
 }
 
+function differsFromLexical(resolution: ResolvedCapabilityPaths | null): boolean {
+  return resolution !== null && resolution.differs
+}
+
+function realCapabilityKeyFor(resolution: ResolvedCapabilityPaths | null): string | null {
+  if (resolution === null || !resolution.differs) return null
+  return capabilityKey(resolution.realCapability)
+}
+
+function changedResolvedPaths(resolution: ResolvedCapabilityPaths | null): string[] {
+  if (resolution === null || !resolution.differs) return []
+  return resolution.paths.filter(item => item.changed).map(item => {
+    const real = item.realPath === item.lexicalPath ? item.realAbsolute : item.realPath
+    return `${item.lexicalPath} -> ${real}`
+  })
+}
+
+function resolvedPathNote(resolution: ResolvedCapabilityPaths | null): string | null {
+  const entries = changedResolvedPaths(resolution)
+  return entries.length === 0 ? null : `Resolved real paths: ${entries.join(', ')}`
+}
+
+function appendResolvedNote(text: string, resolution: ResolvedCapabilityPaths | null): string {
+  const note = resolvedPathNote(resolution)
+  return note === null ? text : `${text}. ${note}`
+}
+
+const DECISION_SOURCE_PRIORITY: Readonly<Record<Decision['source'], number>> = {
+  error: 4,
+  rule: 3,
+  grant: 2,
+  default: 1,
+}
+
+function chooseTiedDecision(lexical: Decision, real: Decision): Decision {
+  const lexicalPriority = DECISION_SOURCE_PRIORITY[lexical.source]
+  const realPriority = DECISION_SOURCE_PRIORITY[real.source]
+  if (lexicalPriority !== realPriority) return realPriority > lexicalPriority ? real : lexical
+  if (lexical.source === 'rule' && real.source === 'rule') {
+    const lexicalRuleId = lexical.ruleId ?? ''
+    const realRuleId = real.ruleId ?? ''
+    if (lexicalRuleId !== realRuleId) return realRuleId < lexicalRuleId ? real : lexical
+  }
+  if (lexical.source === 'grant' && real.source === 'grant') {
+    const lexicalGrantId = lexical.grantId ?? ''
+    const realGrantId = real.grantId ?? ''
+    if (lexicalGrantId !== realGrantId) return realGrantId < lexicalGrantId ? real : lexical
+  }
+  return lexical
+}
+
+function mergeMatchedRules(
+  first: readonly MatchedRule[],
+  second: readonly MatchedRule[],
+): MatchedRule[] {
+  const seen = new Set<string>()
+  const merged: MatchedRule[] = []
+  for (const rule of [...first, ...second]) {
+    const key = `${rule.ruleId}\u0000${rule.path ?? ''}\u0000${rule.policyAction}\u0000${rule.effectiveAction}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(rule)
+  }
+  merged.sort((left, right) => {
+    if (left.ruleId < right.ruleId) return -1
+    if (left.ruleId > right.ruleId) return 1
+    const leftPath = left.path ?? ''
+    const rightPath = right.path ?? ''
+    if (leftPath < rightPath) return -1
+    if (leftPath > rightPath) return 1
+    return 0
+  })
+  return merged
+}
+
+function combineDecisions(
+  lexical: Decision,
+  real: Decision,
+  resolution: ResolvedCapabilityPaths,
+): Decision {
+  const note = resolvedPathNote(resolution)
+  if (lexical.action !== real.action) {
+    const strictest = ACTION_STRICTNESS[real.action] > ACTION_STRICTNESS[lexical.action] ? real : lexical
+    return {
+      ...strictest,
+      explanation: note === null ? strictest.explanation : `${strictest.explanation}. ${note}`,
+    }
+  }
+  const base = chooseTiedDecision(lexical, real)
+  const explanation = lexical.explanation === real.explanation
+    ? lexical.explanation
+    : `Lexical path: ${lexical.explanation}; real path: ${real.explanation}`
+  return {
+    ...base,
+    matchedRules: mergeMatchedRules(lexical.matchedRules, real.matchedRules),
+    explanation: note === null ? explanation : `${explanation}. ${note}`,
+  }
+}
+
+function suppressedTtlLabels(
+  locale: HostLocale,
+  policy: Policy,
+  decision: Decision,
+  primaryRule: PolicyRule | undefined,
+): ReadonlySet<string> {
+  const labels = approvalLabels(locale)
+  const suppressed = new Set<string>()
+  const seen = new Set<string>()
+  const addRule = (rule: PolicyRule | undefined): void => {
+    if (rule === undefined || seen.has(rule.id)) return
+    seen.add(rule.id)
+    if (rule.action !== 'ask' || rule.grant === undefined) return
+    for (const ttl of rule.grant.ttl) suppressed.add(labels.ttl(ttl))
+  }
+  addRule(primaryRule)
+  for (const matched of decision.matchedRules) {
+    addRule(policy.rules.find(rule => rule.id === matched.ruleId))
+  }
+  return suppressed
+}
+
 function formatDuration(ttl: string, locale: HostLocale): string {
   if (ttl === 'session') return locale === 'ru' ? 'до конца сессии' : 'until end of session'
   const match = /^([1-9][0-9]{0,8})(ms|s|m|h|d)$/.exec(ttl)
@@ -359,13 +485,14 @@ function buildApprovalQuestion(
   tool: string,
   rule: PolicyRule | undefined,
   capability: GrantCapability,
+  resolution: ResolvedCapabilityPaths | null,
 ): { readonly question: AskUserQuestionItem; readonly options: readonly ApprovalOption[] } {
   const labels = approvalLabels(locale)
   const options: ApprovalOption[] = [
     { label: labels.deny, kind: 'deny' },
     { label: labels.once, kind: 'once' },
   ]
-  if (rule !== undefined && rule.action === 'ask' && rule.grant !== undefined) {
+  if (!differsFromLexical(resolution) && rule !== undefined && rule.action === 'ask' && rule.grant !== undefined) {
     for (const ttl of rule.grant.ttl) {
       const label = labels.ttl(ttl)
       if (!options.some(option => option.label === label)) {
@@ -374,8 +501,11 @@ function buildApprovalQuestion(
     }
   }
   const paths = capability.paths.length === 0 ? '' : capability.paths.join(', ')
-  const detailEn = `Rule: ${rule?.id ?? 'default'}. Tool: ${tool} (${capability.effect})${paths === '' ? '' : `. Paths: ${paths}`}`
-  const detailRu = `Правило: ${rule?.id ?? 'default'}. Инструмент: ${tool} (${capability.effect})${paths === '' ? '' : `. Пути: ${paths}`}`
+  const resolvedPaths = changedResolvedPaths(resolution).join(', ')
+  const resolvedEn = resolvedPaths === '' ? '' : `. Resolved paths: ${resolvedPaths}`
+  const resolvedRu = resolvedPaths === '' ? '' : `. Реальные пути: ${resolvedPaths}`
+  const detailEn = `Rule: ${rule?.id ?? 'default'}. Tool: ${tool} (${capability.effect})${paths === '' ? '' : `. Paths: ${paths}`}${resolvedEn}`
+  const detailRu = `Правило: ${rule?.id ?? 'default'}. Инструмент: ${tool} (${capability.effect})${paths === '' ? '' : `. Пути: ${paths}`}${resolvedRu}`
   const questionText = locale === 'ru' ? `Разрешить выполнение ${tool}?` : `Allow ${tool} to run?`
   const detail = locale === 'ru' ? detailRu : detailEn
   const metadata: ApprovalQuestionMetadata = {
@@ -542,7 +672,13 @@ export class Runtime {
         return undefined
       }
       // ask: only a single-use approval marker created by pre-execute may pass.
-      const marker = this.takeOneTime(exec, outcome.identity.sessionId, outcome.capability, at)
+      const marker = this.takeOneTime(
+        exec,
+        outcome.identity.sessionId,
+        outcome.capability,
+        outcome.resolution,
+        at,
+      )
       if (marker === null) {
         this.audit.append({
           type: 'decision',
@@ -574,7 +710,7 @@ export class Runtime {
         agentRole: outcome.identity.role,
         ...(exec.callId === undefined ? {} : { callId: exec.callId }),
         ...(decision.ruleId === undefined ? {} : { ruleId: decision.ruleId }),
-        explanation: 'One-time approval consumed by guard',
+        explanation: appendResolvedNote('One-time approval consumed by guard', outcome.resolution),
       }).ok
       if (!audited) {
         this.auditDenial(exec, at, 'guard', 'AUDIT_WRITE_FAILED', 'Audit log write failed', outcome.identity)
@@ -904,15 +1040,18 @@ export class Runtime {
     exec: ToolExecution,
     at: number,
     identity: ResolvedIdentity,
+    resolution: ResolvedCapabilityPaths | null,
     code: string,
     message: string,
     approvalOutcome: 'denied' | 'failed',
     ruleId?: string,
     detail?: string,
   ): PreToolDecision {
-    this.auditApproval(exec, at, identity, approvalOutcome, code, ruleId, detail ?? message)
-    this.auditDenial(exec, at, 'pre-execute', code, message, identity)
-    return denialDecision(code, message)
+    const auditedMessage = appendResolvedNote(message, resolution)
+    const auditedDetail = detail === undefined ? auditedMessage : appendResolvedNote(detail, resolution)
+    this.auditApproval(exec, at, identity, approvalOutcome, code, ruleId, auditedDetail)
+    this.auditDenial(exec, at, 'pre-execute', code, auditedMessage, identity)
+    return denialDecision(code, auditedMessage)
   }
 
   private async callNext(
@@ -936,23 +1075,33 @@ export class Runtime {
     next: () => Promise<PreToolDecision>,
     at: number,
   ): Promise<PreToolDecision> {
-    const { identity, decision, policy, capability } = outcome
+    const { identity, decision, policy, capability, resolution } = outcome
+    const differs = differsFromLexical(resolution)
     const rule = decision.ruleId === undefined ? undefined : policy.rules.find(candidate => candidate.id === decision.ruleId)
     const ruleForBounds = rule !== undefined && rule.action === 'ask' && rule.grant !== undefined ? rule : undefined
+    const suppressedTtl = differs
+      ? suppressedTtlLabels(this.config.locale, policy, decision, ruleForBounds)
+      : new Set<string>()
     if (identity.role === 'subagent') {
       return this.denyAsk(
-        exec, at, identity, 'DELEGATED_CALLER',
+        exec, at, identity, resolution, 'DELEGATED_CALLER',
         'Subagents cannot request interactive approval', 'denied', ruleForBounds?.id ?? rule?.id,
       )
     }
     const service = this.askQuestions?.()
     if (service === undefined || exec.agent === undefined) {
       return this.denyAsk(
-        exec, at, identity, 'APPROVAL_UNAVAILABLE',
+        exec, at, identity, resolution, 'APPROVAL_UNAVAILABLE',
         'No user-questions answerer is available', 'failed', ruleForBounds?.id ?? rule?.id,
       )
     }
-    const { question, options } = buildApprovalQuestion(this.config.locale, exec.name, ruleForBounds, capability)
+    const { question, options } = buildApprovalQuestion(
+      this.config.locale,
+      exec.name,
+      ruleForBounds,
+      capability,
+      resolution,
+    )
     const optionByLabel = new Map(options.map(option => [option.label, option]))
     const controller = new AbortController()
     let graceTimer: ReturnType<typeof setTimeout> | undefined
@@ -962,14 +1111,14 @@ export class Runtime {
     }
     if (exec.signal !== undefined && exec.signal.aborted) {
       return this.denyAsk(
-        exec, at, identity, 'APPROVAL_ABORTED',
+        exec, at, identity, resolution, 'APPROVAL_ABORTED',
         'Tool execution was cancelled before approval', 'denied', ruleForBounds?.id ?? rule?.id,
       )
     }
     const liveClient = this.hasLiveClient?.() === true
     if (!liveClient && this.config.askGraceMs <= 0) {
       return this.denyAsk(
-        exec, at, identity, 'APPROVAL_ABORTED',
+        exec, at, identity, resolution, 'APPROVAL_ABORTED',
         'No owner client is connected to answer the approval request', 'failed', ruleForBounds?.id ?? rule?.id,
       )
     }
@@ -992,7 +1141,7 @@ export class Runtime {
       // or a cancelled tool call). Never accept such a stale allow answer.
       if (controller.signal.aborted || exec.signal?.aborted === true) {
         return this.denyAsk(
-          exec, at, identity, 'APPROVAL_ABORTED',
+          exec, at, identity, resolution, 'APPROVAL_ABORTED',
           'Approval was aborted before an answer was accepted', 'failed', ruleForBounds?.id ?? rule?.id,
         )
       }
@@ -1003,7 +1152,7 @@ export class Runtime {
         signalAborted: controller.signal.aborted || exec.signal?.aborted === true,
       })
       return this.denyAsk(
-        exec, at, identity, code, message,
+        exec, at, identity, resolution, code, message,
         code === 'DELEGATED_CALLER' ? 'denied' : 'failed',
         ruleForBounds?.id ?? rule?.id,
       )
@@ -1014,7 +1163,7 @@ export class Runtime {
 
     const afterClock = this.readClock()
     if (!afterClock.ok) {
-      return this.denyAsk(exec, at, identity, 'CLOCK_INVALID', 'Runtime clock returned an invalid timestamp', 'failed', rule?.id)
+      return this.denyAsk(exec, at, identity, resolution, 'CLOCK_INVALID', 'Runtime clock returned an invalid timestamp', 'failed', rule?.id)
     }
     const answeredAt = afterClock.at
     const item = answer.answers.find(candidate => candidate.id === question.id)
@@ -1027,20 +1176,27 @@ export class Runtime {
       || selected[0] === undefined
     ) {
       return this.denyAsk(
-        exec, answeredAt, identity, 'APPROVAL_INVALID_ANSWER',
+        exec, answeredAt, identity, resolution, 'APPROVAL_INVALID_ANSWER',
         'Approval answer was not a single offered option', 'failed', ruleForBounds?.id ?? rule?.id,
       )
     }
     const choice = optionByLabel.get(selected[0])
     if (choice === undefined) {
+      if (suppressedTtl.has(selected[0])) {
+        return this.denyAsk(
+          exec, answeredAt, identity, resolution, 'APPROVAL_INVALID_OPTION',
+          'A grant cannot be issued for a call whose resolved path differs from the requested path',
+          'failed', ruleForBounds?.id ?? rule?.id,
+        )
+      }
       return this.denyAsk(
-        exec, answeredAt, identity, 'APPROVAL_INVALID_ANSWER',
+        exec, answeredAt, identity, resolution, 'APPROVAL_INVALID_ANSWER',
         'Approval answer is not an offered option', 'failed', ruleForBounds?.id ?? rule?.id,
       )
     }
     if (choice.kind === 'deny') {
       return this.denyAsk(
-        exec, answeredAt, identity, 'APPROVAL_DENIED',
+        exec, answeredAt, identity, resolution, 'APPROVAL_DENIED',
         'The user denied the call', 'denied', ruleForBounds?.id ?? rule?.id,
       )
     }
@@ -1048,7 +1204,7 @@ export class Runtime {
       const callId = exec.callId
       if (typeof callId !== 'string' || callId.length === 0) {
         return this.denyAsk(
-          exec, answeredAt, identity, 'APPROVAL_INVALID_CALL',
+          exec, answeredAt, identity, resolution, 'APPROVAL_INVALID_CALL',
           'Tool call identity is unavailable', 'failed', ruleForBounds?.id ?? rule?.id,
         )
       }
@@ -1059,6 +1215,7 @@ export class Runtime {
       this.oneTime.set(`${identity.sessionId}\u0000${callId}`, {
         sessionId: identity.sessionId,
         capabilityKey: capabilityKey(capability),
+        realCapabilityKey: realCapabilityKeyFor(resolution),
         expiresAt: answeredAt + ONE_TIME_TTL_MS,
         tool: exec.name,
       })
@@ -1076,12 +1233,12 @@ export class Runtime {
         agentRole: identity.role,
         ...(exec.callId === undefined ? {} : { callId: exec.callId }),
         ...(rule?.id === undefined ? {} : { ruleId: rule.id }),
-        explanation: 'User approved the call once',
+        explanation: appendResolvedNote('User approved the call once', resolution),
       }).ok
       if (!approvalAudited || !decisionAudited) {
         this.oneTime.delete(`${identity.sessionId}\u0000${callId}`)
         return this.denyAsk(
-          exec, answeredAt, identity, 'AUDIT_WRITE_FAILED',
+          exec, answeredAt, identity, resolution, 'AUDIT_WRITE_FAILED',
           'Audit log write failed', 'failed', rule?.id,
         )
       }
@@ -1089,24 +1246,25 @@ export class Runtime {
     }
 
     // TTL grant choice; re-read the policy after the human wait so issuedAt and
-    // bounds reflect the policy active at approval completion.
+    // bounds reflect the policy active at approval completion. Differing real
+    // paths never expose TTL options (suppressed labels are rejected above).
     if (ruleForBounds === undefined || choice.ttl === undefined) {
       return this.denyAsk(
-        exec, answeredAt, identity, 'APPROVAL_INVALID_OPTION',
+        exec, answeredAt, identity, resolution, 'APPROVAL_INVALID_OPTION',
         'This ask cannot create a grant', 'failed', ruleForBounds?.id ?? rule?.id,
       )
     }
     const currentState = this.policy.getState()
     if (currentState.policy === null || currentState.hash === null) {
       return this.denyAsk(
-        exec, answeredAt, identity, 'POLICY_UNAVAILABLE',
+        exec, answeredAt, identity, resolution, 'POLICY_UNAVAILABLE',
         currentState.error?.message ?? 'Policy is not loaded', 'failed', ruleForBounds.id,
       )
     }
     const currentRule = currentState.policy.rules.find(candidate => candidate.id === ruleForBounds.id)
     if (currentRule === undefined || currentRule.action !== 'ask' || currentRule.grant === undefined) {
       return this.denyAsk(
-        exec, answeredAt, identity, 'APPROVAL_INVALID_OPTION',
+        exec, answeredAt, identity, resolution, 'APPROVAL_INVALID_OPTION',
         'The rule no longer permits a grant', 'failed', ruleForBounds.id,
       )
     }
@@ -1114,7 +1272,7 @@ export class Runtime {
     const ttlMs = ttl === 'session' ? null : parseDurationMs(ttl)
     if (ttl !== 'session' && ttlMs === null) {
       return this.denyAsk(
-        exec, answeredAt, identity, 'GRANT_INVALID',
+        exec, answeredAt, identity, resolution, 'GRANT_INVALID',
         'Invalid TTL option', 'failed', currentRule.id,
       )
     }
@@ -1138,21 +1296,21 @@ export class Runtime {
     const shape = validateGrantShape(grant)
     if (!shape.ok) {
       return this.denyAsk(
-        exec, answeredAt, identity, 'GRANT_INVALID',
+        exec, answeredAt, identity, resolution, 'GRANT_INVALID',
         `${shape.code} at ${shape.path}`, 'failed', currentRule.id,
       )
     }
     const bounds = checkGrantAgainstRule(shape.grant, currentRule)
     if (!bounds.ok) {
       return this.denyAsk(
-        exec, answeredAt, identity, 'GRANT_INVALID',
+        exec, answeredAt, identity, resolution, 'GRANT_INVALID',
         bounds.message, 'failed', currentRule.id,
       )
     }
     const added = this.store.addGrant(identity.sessionId, shape.grant)
     if (!added.ok) {
       return this.denyAsk(
-        exec, answeredAt, identity, 'GRANT_PERSIST_FAILED',
+        exec, answeredAt, identity, resolution, 'GRANT_PERSIST_FAILED',
         added.message ?? 'Unable to persist grant', 'failed', currentRule.id,
       )
     }
@@ -1192,7 +1350,7 @@ export class Runtime {
     if (!grantAudited || !approvalAudited || !decisionAudited) {
       this.store.removeGrant(shape.grant.id)
       return this.denyAsk(
-        exec, answeredAt, identity, 'AUDIT_WRITE_FAILED',
+        exec, answeredAt, identity, resolution, 'AUDIT_WRITE_FAILED',
         'Audit log write failed', 'failed', currentRule.id,
       )
     }
@@ -1269,6 +1427,20 @@ export class Runtime {
       }
     }
     const capability = capabilityResult.capability
+    let resolution: ResolvedCapabilityPaths | null = null
+    if (capability.paths.length > 0) {
+      const resolved = resolveCapabilityPaths(capability, cwd)
+      if (!resolved.ok) {
+        const pathIndexSuffix = resolved.pathIndex === undefined ? '' : ` at path index ${String(resolved.pathIndex)}`
+        return {
+          ok: false,
+          code: 'PATH_RESOLUTION_FAILED',
+          message: `Path resolution failed${pathIndexSuffix}: ${resolved.message}`,
+          identity,
+        }
+      }
+      resolution = resolved
+    }
     const agent: AgentSubject = {
       role: identity.role,
       sessionId: identity.sessionId,
@@ -1311,13 +1483,23 @@ export class Runtime {
       return { ok: false, code, message, identity }
     }
 
-    const decision = evaluate(
+    let decision = evaluate(
       policy,
       { capability, agent, lineage: identity.lineage },
       grants,
       settings,
       at,
     )
+    if (resolution !== null && resolution.differs) {
+      const realDecision = evaluate(
+        policy,
+        { capability: resolution.realCapability, agent, lineage: identity.lineage },
+        grants,
+        settings,
+        at,
+      )
+      decision = combineDecisions(decision, realDecision, resolution)
+    }
     return {
       ok: true,
       decision,
@@ -1325,6 +1507,7 @@ export class Runtime {
       policyHash: policyState.hash,
       identity,
       capability,
+      resolution,
       agent,
       lineage: identity.lineage,
       grants,
@@ -1501,6 +1684,7 @@ export class Runtime {
     exec: ToolExecution,
     sessionId: string,
     capability: GrantCapability,
+    resolution: ResolvedCapabilityPaths | null,
     at: number,
   ): OneTimeMarker | null {
     if (typeof exec.callId !== 'string' || exec.callId.length === 0) return null
@@ -1514,6 +1698,7 @@ export class Runtime {
     this.oneTime.delete(key)
     if (marker.sessionId !== sessionId) return null
     if (marker.capabilityKey !== capabilityKey(capability)) return null
+    if (marker.realCapabilityKey !== realCapabilityKeyFor(resolution)) return null
     return marker
   }
 }
