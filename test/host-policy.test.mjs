@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
 import {
-  mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, statSync,
+  mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, statSync, existsSync,
 } from 'node:fs';
 import { PolicyManager, hashPolicy, canonicalizePolicy, isPathInsideAnyRoot } from '../src/host/policy-manager.ts';
 
@@ -405,6 +405,158 @@ test('PolicyManager save refuses symlink targets, non-file targets and missing p
     } finally {
       rmSync(symlinkRoot, { recursive: true, force: true });
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('PolicyManager.ensureParentDirectory creates a missing policy directory safely and allows first save', () => {
+  const root = tempRoot();
+  try {
+    const { manager, policyPath, policyDir } = managerFor(root);
+    rmSync(policyDir, { recursive: true, force: true });
+    const prepared = manager.ensureParentDirectory();
+    assert.equal(prepared.ok, true);
+    assert.equal(prepared.created, true);
+    const dirInfo = statSync(policyDir);
+    assert.equal(dirInfo.isDirectory(), true);
+    if (process.platform !== 'win32') {
+      assert.equal(dirInfo.mode & 0o777, 0o700);
+    }
+    // No policy file is created implicitly: first launch remains fail closed.
+    const initial = manager.loadInitial();
+    assert.equal(initial.ok, false);
+    assert.equal(manager.getState().policy, null);
+    assert.equal(manager.getState().error.code, 'policy.read_failed');
+    // Owner can now save through the normal endpoint.
+    const saved = manager.save(JSON.stringify(policyObject(), null, 2));
+    assert.equal(saved.ok, true);
+    assert.equal(manager.getState().policy.tenantId, 'acme');
+    assert.equal(manager.ensureParentDirectory().created, false);
+    assert.equal(readFileSync(policyPath, 'utf8').includes('"version": 1'), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('PolicyManager.ensureParentDirectory never creates a directory inside a workspace', () => {
+  const root = tempRoot();
+  try {
+    const workspace = path.join(root, 'workspace');
+    mkdirSync(workspace, { recursive: true });
+    const nestedParent = path.join(workspace, 'nested', 'policy');
+    const manager = new PolicyManager({
+      policyPath: path.join(nestedParent, 'policy.json'),
+      tenantId: 'acme',
+      workspaceRoots: [workspace],
+      allowPolicyEdit: true,
+      autoReload: false,
+    });
+    const result = manager.ensureParentDirectory();
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, 'policy.path_in_workspace');
+    assert.equal(existsSync(path.join(workspace, 'nested')), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('PolicyManager.ensureParentDirectory rejects symlinked or non-directory parents', () => {
+  const root = tempRoot();
+  try {
+    const target = path.join(root, 'real-policy');
+    mkdirSync(target, { recursive: true });
+    const linkDir = path.join(root, 'linked-policy');
+    try {
+      symlinkSync(target, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      // Windows without symlink/junction permission: still check the non-directory case below.
+    }
+    if (existsSync(linkDir)) {
+      const linked = new PolicyManager({
+        policyPath: path.join(linkDir, 'policy.json'),
+        tenantId: 'acme',
+        workspaceRoots: [],
+        allowPolicyEdit: true,
+        autoReload: false,
+      });
+      const result = linked.ensureParentDirectory();
+      assert.equal(result.ok, false);
+      assert.equal(result.error.code, 'policy.symlink');
+    }
+
+    const fileParent = path.join(root, 'not-a-dir');
+    writeFileSync(fileParent, 'x', 'utf8');
+    const blocked = new PolicyManager({
+      policyPath: path.join(fileParent, 'policy.json'),
+      tenantId: 'acme',
+      workspaceRoots: [],
+      allowPolicyEdit: true,
+      autoReload: false,
+    });
+    const result = blocked.ensureParentDirectory();
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, 'policy.path_invalid');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('PolicyManager load and save reject a symlinked policy parent directory outside workspaces', () => {
+  const root = tempRoot();
+  try {
+    const realDir = path.join(root, 'real-policy');
+    const linkDir = path.join(root, 'policy-link');
+    mkdirSync(realDir, { recursive: true });
+    const realPolicy = path.join(realDir, 'policy.json');
+    writeFileSync(realPolicy, JSON.stringify(policyObject(), null, 2), 'utf8');
+    try {
+      symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      return;
+    }
+    const manager = new PolicyManager({
+      policyPath: path.join(linkDir, 'policy.json'),
+      tenantId: 'acme',
+      workspaceRoots: [],
+      allowPolicyEdit: true,
+      autoReload: false,
+    });
+    const loaded = manager.loadInitial();
+    assert.equal(loaded.ok, false);
+    assert.equal(manager.getState().error.code, 'policy.symlink');
+    const saved = manager.save(JSON.stringify(policyObject({ defaultAction: 'ask' })));
+    assert.equal(saved.ok, false);
+    assert.equal(manager.getState().error.code, 'policy.symlink');
+    assert.equal(JSON.parse(readFileSync(realPolicy, 'utf8')).defaultAction, 'deny');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('PolicyManager.ensureParentDirectory rejects a symlinked policy directory that resolves into a workspace', () => {
+  const root = tempRoot();
+  try {
+    const workspace = path.join(root, 'workspace');
+    const outside = path.join(root, 'outside');
+    mkdirSync(workspace, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    const linkDir = path.join(outside, 'policy-link');
+    try {
+      symlinkSync(workspace, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      return;
+    }
+    const manager = new PolicyManager({
+      policyPath: path.join(linkDir, 'policy.json'),
+      tenantId: 'acme',
+      workspaceRoots: [workspace],
+      allowPolicyEdit: true,
+      autoReload: false,
+    });
+    const result = manager.ensureParentDirectory();
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, 'policy.path_in_workspace');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

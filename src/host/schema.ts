@@ -6,10 +6,11 @@
 
 import Schema from '@deepseek-ai/schemastery'
 import type { Schema as SchemaType } from '@deepseek-ai/schemastery'
+import { DEFAULT_TENANT_ID } from './config.ts'
 
 export interface Config {
-  readonly tenantId: string
-  readonly policyPath: string
+  readonly tenantId?: string
+  readonly policyPath?: string
   readonly dataDir?: string
   readonly locale?: 'en' | 'ru'
   readonly autoReloadPolicy?: boolean
@@ -21,9 +22,9 @@ export interface Config {
 }
 
 export const Config: SchemaType<Config> = Schema.object({
-  tenantId: Schema.string().required().description('Tenant id; must match the policy tenantId.'),
-  policyPath: Schema.string().required().description('Absolute path to the tenant policy JSON file outside workspaces.'),
-  dataDir: Schema.string().description('Absolute plugin state directory; defaults under DSH_HOME.'),
+  tenantId: Schema.string().default(DEFAULT_TENANT_ID).description('Tenant id; defaults to "personal" and must match the policy tenantId.'),
+  policyPath: Schema.string().description('Absolute path to the tenant policy JSON file outside workspaces; defaults to <DSH_HOME>/access-grants/policy.json.'),
+  dataDir: Schema.string().description('Absolute plugin state directory; defaults to <DSH_HOME>/permission-grants/<tenantId>.'),
   locale: Schema.union(['en', 'ru']).default('en').description('Language for approval cards and host errors.'),
   autoReloadPolicy: Schema.boolean().default(true).description('Watch the policy file and reload changes.'),
   policyReloadIntervalMs: Schema.natural().min(100).max(3_600_000).default(2_000).description('Policy polling interval in milliseconds.'),

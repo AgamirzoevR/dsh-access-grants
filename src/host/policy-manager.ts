@@ -9,7 +9,9 @@
 
 import { createHash } from 'node:crypto'
 import {
+  chmodSync,
   lstatSync,
+  mkdirSync,
   realpathSync,
   statSync,
   unwatchFile,
@@ -89,6 +91,10 @@ export type PolicyEvent =
     readonly error: PolicyHostError
   }
 
+export type PolicyDirectoryEnsureResult =
+  | { readonly ok: true; readonly created: boolean }
+  | { readonly ok: false; readonly error: PolicyHostError }
+
 export interface PolicyManagerOptions {
   readonly policyPath: string
   readonly tenantId: string
@@ -107,6 +113,10 @@ function samePath(first: string, second: string): boolean {
   return process.platform === 'win32'
     ? normalizedFirst.toLowerCase() === normalizedSecond.toLowerCase()
     : normalizedFirst === normalizedSecond
+}
+
+function isErrnoError(error: unknown, code: string): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && (error as { code?: unknown }).code === code
 }
 
 export function isInsideRoot(root: string, target: string): boolean {
@@ -198,6 +208,102 @@ export class PolicyManager {
     this.configuredPath = path.resolve(options.policyPath)
     this.allowedDir = path.dirname(this.configuredPath)
     this.now = options.now ?? (() => Date.now())
+  }
+
+  /**
+   * Ensure the policy parent directory exists safely for the first save.
+   * Never creates policy files, never creates anything inside a workspace and
+   * refuses a symlinked/non-directory parent. Missing components are created
+   * one by one below the canonical existing ancestor (no recursive mkdir
+   * through a symlinked parent). Existing directories are left untouched apart
+   * from validation.
+   */
+  ensureParentDirectory(): PolicyDirectoryEnsureResult {
+    if (!path.isAbsolute(this.options.policyPath)) {
+      return { ok: false, error: { code: 'policy.path_invalid', message: 'Policy path must be absolute' } }
+    }
+    const realAllowedDir = realpathLoose(this.allowedDir)
+    const containment = this.workspaceContainmentError(realAllowedDir)
+    if (containment !== null) return { ok: false, error: containment }
+
+    let existing: ReturnType<typeof lstatSync> | undefined
+    try {
+      existing = lstatSync(this.allowedDir)
+    } catch (error: unknown) {
+      if (!isErrnoError(error, 'ENOENT')) {
+        const message = error instanceof Error ? error.message : String(error)
+        return { ok: false, error: { code: 'policy.read_failed', message: `Unable to inspect policy parent directory: ${message}` } }
+      }
+    }
+    if (existing !== undefined) {
+      if (existing.isSymbolicLink()) {
+        return { ok: false, error: { code: 'policy.symlink', message: 'Policy parent directory must not be a symbolic link' } }
+      }
+      if (!existing.isDirectory()) {
+        return { ok: false, error: { code: 'policy.path_invalid', message: 'Policy parent path is not a directory' } }
+      }
+      return { ok: true, created: false }
+    }
+
+    const missing: string[] = []
+    let current = realAllowedDir
+    for (;;) {
+      try {
+        const info = lstatSync(current)
+        if (info.isSymbolicLink()) {
+          return { ok: false, error: { code: 'policy.symlink', message: 'Policy parent directory must not be a symbolic link' } }
+        }
+        if (!info.isDirectory()) {
+          return { ok: false, error: { code: 'policy.path_invalid', message: 'Policy parent path is not a directory' } }
+        }
+        break
+      } catch (error: unknown) {
+        if (!isErrnoError(error, 'ENOENT')) {
+          const message = error instanceof Error ? error.message : String(error)
+          return { ok: false, error: { code: 'policy.read_failed', message: `Unable to inspect policy parent directory: ${message}` } }
+        }
+        const parent = path.dirname(current)
+        if (parent === current) {
+          return { ok: false, error: { code: 'policy.path_invalid', message: 'Policy parent directory has no existing ancestor' } }
+        }
+        missing.push(path.basename(current))
+        current = parent
+      }
+    }
+
+    try {
+      for (const segment of missing.reverse()) {
+        current = path.join(current, segment)
+        mkdirSync(current, { mode: 0o700 })
+        const created = lstatSync(current)
+        if (created.isSymbolicLink()) {
+          return { ok: false, error: { code: 'policy.symlink', message: 'Policy parent directory must not be a symbolic link' } }
+        }
+        if (!created.isDirectory()) {
+          return { ok: false, error: { code: 'policy.path_invalid', message: 'Policy parent path is not a directory' } }
+        }
+        try { chmodSync(current, 0o700) } catch { /* Best effort on Windows. */ }
+      }
+      const created = lstatSync(this.allowedDir)
+      if (created.isSymbolicLink()) {
+        return { ok: false, error: { code: 'policy.symlink', message: 'Policy parent directory must not be a symbolic link' } }
+      }
+      if (!created.isDirectory()) {
+        return { ok: false, error: { code: 'policy.path_invalid', message: 'Policy parent path is not a directory' } }
+      }
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error)
+      return { ok: false, error: { code: 'policy.write_failed', message: `Unable to create policy parent directory: ${message}` } }
+    }
+
+    // Re-check after creation in case of a concurrent link swap.
+    const finalRealAllowedDir = realpathLoose(this.allowedDir)
+    const rechecked = this.workspaceContainmentError(finalRealAllowedDir)
+    if (rechecked !== null) return { ok: false, error: rechecked }
+    if (!samePath(finalRealAllowedDir, realAllowedDir)) {
+      return { ok: false, error: { code: 'policy.symlink', message: 'Policy parent directory resolved unexpectedly' } }
+    }
+    return { ok: true, created: true }
   }
 
   /** Load the policy once at startup; failures leave the manager fail-closed. */
@@ -415,18 +521,49 @@ export class PolicyManager {
     return roots
   }
 
+  private workspaceContainmentError(realAllowedDir: string): PolicyHostError | null {
+    const roots = this.workspaceRoots()
+    const realRoots = roots.map(root => realpathLoose(root))
+    const realTarget = path.join(realAllowedDir, path.basename(this.configuredPath))
+    if (isPathInsideAnyRoot(this.configuredPath, roots) || isPathInsideAnyRoot(realTarget, realRoots)) {
+      return { code: 'policy.path_in_workspace', message: 'Policy path must not be inside a workspace' }
+    }
+    return null
+  }
+
+  private parentDirectoryError(mode: 'read' | 'save'): PolicyHostError | null {
+    let info: ReturnType<typeof lstatSync>
+    try {
+      info = lstatSync(this.allowedDir)
+    } catch (error: unknown) {
+      if (isErrnoError(error, 'ENOENT')) {
+        if (mode === 'save') {
+          return { code: 'policy.parent_missing', message: 'Policy parent directory does not exist' }
+        }
+        return null
+      }
+      const message = error instanceof Error ? error.message : String(error)
+      return { code: 'policy.read_failed', message: `Unable to inspect policy parent directory: ${message}` }
+    }
+    if (info.isSymbolicLink()) {
+      return { code: 'policy.symlink', message: 'Policy parent directory must not be a symbolic link' }
+    }
+    if (!info.isDirectory()) {
+      return { code: 'policy.path_invalid', message: 'Policy parent path is not a directory' }
+    }
+    return null
+  }
+
   private checkPathSafety(mode: 'read' | 'save'): { readonly ok: true } | { readonly ok: false; readonly error: PolicyHostError } {
     if (!path.isAbsolute(this.options.policyPath)) {
       return { ok: false, error: { code: 'policy.path_invalid', message: 'Policy path must be absolute' } }
     }
-    const roots = this.workspaceRoots()
-    const realRoots = roots.map(root => realpathLoose(root))
     const realAllowedDir = realpathLoose(this.allowedDir)
-    const realTarget = path.join(realAllowedDir, path.basename(this.configuredPath))
+    const containment = this.workspaceContainmentError(realAllowedDir)
+    if (containment !== null) return { ok: false, error: containment }
 
-    if (isPathInsideAnyRoot(this.configuredPath, roots) || isPathInsideAnyRoot(realTarget, realRoots)) {
-      return { ok: false, error: { code: 'policy.path_in_workspace', message: 'Policy path must not be inside a workspace' } }
-    }
+    const parentError = this.parentDirectoryError(mode)
+    if (parentError !== null) return { ok: false, error: parentError }
 
     const existing = this.lstatIfExists()
     if (existing?.isSymbolicLink()) {
@@ -434,16 +571,6 @@ export class PolicyManager {
     }
     if (existing !== undefined && !existing.isFile()) {
       return { ok: false, error: { code: 'policy.path_invalid', message: 'Policy path must be a regular file' } }
-    }
-    if (mode === 'save') {
-      try {
-        const dirInfo = statSync(this.allowedDir)
-        if (!dirInfo.isDirectory()) {
-          return { ok: false, error: { code: 'policy.parent_missing', message: 'Policy parent path is not a directory' } }
-        }
-      } catch {
-        return { ok: false, error: { code: 'policy.parent_missing', message: 'Policy parent directory does not exist' } }
-      }
     }
     if (existing !== undefined) {
       let realFile: string
@@ -459,6 +586,7 @@ export class PolicyManager {
           error: { code: 'policy.outside_allowed_directory', message: 'Policy file resolves outside the allowed policy directory' },
         }
       }
+      const realRoots = this.workspaceRoots().map(root => realpathLoose(root))
       for (const root of realRoots) {
         if (isInsideRoot(root, realFile)) {
           return { ok: false, error: { code: 'policy.path_in_workspace', message: 'Policy path must not be inside a workspace' } }

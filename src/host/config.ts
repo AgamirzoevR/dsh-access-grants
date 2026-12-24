@@ -66,6 +66,7 @@ const MAX_ASK_GRACE_MS = 60_000
 const DEFAULT_RELOAD_INTERVAL_MS = 2_000
 const DEFAULT_SWEEP_INTERVAL_MS = 60_000
 const DEFAULT_ASK_GRACE_MS = 500
+export const DEFAULT_TENANT_ID = 'personal'
 
 function isControlFree(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
@@ -109,24 +110,35 @@ export function resolveHostConfig(raw: unknown, environment: ConfigEnvironment =
     }
   }
 
-  if (typeof raw.tenantId !== 'string' || raw.tenantId.length === 0 || raw.tenantId.length > MAX_TENANT_ID_LENGTH || !isValidTenantId(raw.tenantId)) {
-    throw new Error('access-grants: config.tenantId is required and must match the tenant id syntax')
+  let tenantId: string
+  if (raw.tenantId === undefined) {
+    tenantId = DEFAULT_TENANT_ID
+  } else {
+    if (typeof raw.tenantId !== 'string' || raw.tenantId.length === 0 || raw.tenantId.length > MAX_TENANT_ID_LENGTH || !isValidTenantId(raw.tenantId)) {
+      throw new Error('access-grants: config.tenantId must match the tenant id syntax')
+    }
+    tenantId = raw.tenantId
   }
-  const tenantId = raw.tenantId
-
-  if (typeof raw.policyPath !== 'string' || raw.policyPath.length === 0) {
-    throw new Error('access-grants: config.policyPath is required')
-  }
-  if (!isAbsolutePath(raw.policyPath)) {
-    throw new Error('access-grants: config.policyPath must be an absolute path without control characters')
-  }
-  const policyPath = path.resolve(raw.policyPath)
 
   const env = environment.env ?? (typeof process === 'undefined' ? {} : process.env)
   const cwd = environment.cwd ?? (typeof process === 'undefined' ? '.' : process.cwd())
   const homeDir = environment.homeDir ?? os.homedir()
   const rawDshHome = environment.dshHome ?? env.DSH_HOME ?? path.join(homeDir, '.dsh')
   const dshHome = path.isAbsolute(rawDshHome) ? path.resolve(rawDshHome) : path.resolve(cwd, rawDshHome)
+
+  let policyPath: string
+  if (raw.policyPath === undefined) {
+    policyPath = path.join(dshHome, 'access-grants', 'policy.json')
+  } else {
+    if (typeof raw.policyPath !== 'string' || raw.policyPath.length === 0) {
+      throw new Error('access-grants: config.policyPath must be a non-empty absolute path')
+    }
+    if (!isAbsolutePath(raw.policyPath)) {
+      throw new Error('access-grants: config.policyPath must be an absolute path without control characters')
+    }
+    policyPath = path.resolve(raw.policyPath)
+  }
+
   let dataDir: string
   if (raw.dataDir === undefined) {
     dataDir = path.join(dshHome, 'permission-grants', tenantId)
