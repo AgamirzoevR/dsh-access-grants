@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { en, ru } from '../src/client/locales.ts';
 import {
   DEFAULT_ACTION_CHOICES,
@@ -68,8 +70,28 @@ test('editor constants cover actions, effects, tool hints and TTL presets', () =
   assert.deepEqual(DEFAULT_ACTION_CHOICES, ['deny', 'ask', 'allow']);
   assert.deepEqual(GRANT_TTL_PRESETS, ['15m', '1h', 'session']);
   assert.deepEqual(POLICY_EFFECT_CHOICES, ['read', 'write', 'delete', 'execute', 'network']);
-  for (const tool of ['read', 'edit', 'write', 'bash', 'glob', 'grep']) {
+  for (const tool of ['read', 'edit', 'write', 'bash', 'run_code', 'glob', 'grep']) {
     assert.equal(DSH_TOOL_SUGGESTIONS.includes(tool), true, `missing tool hint ${tool}`);
+  }
+});
+
+test('policy editor wiring uses required mode attributes, container split and existing Remote methods only', async () => {
+  const projectRoot = path.resolve(import.meta.dirname, '..');
+  const settings = await readFile(path.join(projectRoot, 'src', 'client', 'ui', 'SettingsPage.tsx'), 'utf8');
+  assert.match(settings, /data-access-grants="policy-mode-form"/);
+  assert.match(settings, /data-access-grants="policy-mode-json"/);
+  assert.match(settings, /data-access-grants="policy-text"/);
+  assert.match(settings, /initial\.firstRunDraft/);
+  assert.match(settings, /client\.validatePolicy\(requestedText\)/);
+  assert.match(settings, /policyFormFromPolicy\(result\.policy\)/);
+  assert.match(settings, /policyJsonFromForm\(/);
+  assert.equal((settings.match(/client\.savePolicy\(/g) ?? []).length, 1);
+  assert.equal((settings.match(/setMode\('form'\)/g) ?? []).length, 1);
+  assert.doesNotMatch(settings, /setInterval\(/);
+  assert.doesNotMatch(settings, /setTimeout\(/);
+  for (const file of ['PolicyBuilder.tsx', 'RuleEditor.tsx', 'ProfilesEditor.tsx']) {
+    const source = await readFile(path.join(projectRoot, 'src', 'client', 'ui', file), 'utf8');
+    assert.match(source, /export function (PolicyBuilder|RuleEditor|ProfilesEditor)\(/);
   }
 });
 

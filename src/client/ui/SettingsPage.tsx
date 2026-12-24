@@ -5,6 +5,7 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type Dispatch,
@@ -93,11 +94,13 @@ function PolicyEditor(props: {
   readonly setText: (value: string) => void
   readonly baseline: string
   readonly setBaseline: (value: string) => void
+  readonly firstRunDraft: boolean
+  readonly setFirstRunDraft: (value: boolean) => void
   readonly loadError: unknown
 }): ReactElement {
   const {
     t, client, locale, tenantId, policyView, setPolicyView, mode, setMode, form, setForm,
-    text, setText, baseline, setBaseline, loadError,
+    text, setText, baseline, setBaseline, firstRunDraft, setFirstRunDraft, loadError,
   } = props
   const [busy, setBusy] = useState<BusyKind>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
@@ -106,6 +109,8 @@ function PolicyEditor(props: {
   const tabBaseId = useId()
   const dirty = text !== baseline
   const effectiveMode: PolicyEditorMode = mode === 'form' && form !== null ? 'form' : 'json'
+  const textRef = useRef(text)
+  textRef.current = text
 
   useEffect(() => {
     if (!dirty) return
@@ -135,7 +140,7 @@ function PolicyEditor(props: {
     try {
       const result = await client.validatePolicy(text)
       if (result.ok) {
-        setPolicyView(prev => prev === null ? prev : { ...prev, error: null, errorAt: null })
+        setPolicyView(prev => prev === null || prev.policy === null ? prev : { ...prev, error: null, errorAt: null })
         setNotice({ kind: 'ok', key: 'settings.policy.valid', params: { hash: result.hash } })
       } else {
         setHostError(result.error)
@@ -161,7 +166,10 @@ function PolicyEditor(props: {
         setText(result.text)
         setBaseline(result.text)
         setNotice({ kind: 'ok', key: 'settings.policy.saved', params: { hash: result.hash } })
-        if (result.policy !== null && mode !== 'form') setForm(policyFormFromPolicy(result.policy))
+        if (result.policy !== null) {
+          setFirstRunDraft(false)
+          if (effectiveMode !== 'form') setForm(policyFormFromPolicy(result.policy))
+        }
         await refreshPolicyView()
         client.notifyPolicyChanged()
       } else {
@@ -193,6 +201,7 @@ function PolicyEditor(props: {
           setText(canonical)
           setBaseline(canonical)
           setForm(nextForm)
+          setFirstRunDraft(false)
         } else {
           setText(result.text)
           setBaseline(result.text)
@@ -233,12 +242,14 @@ function PolicyEditor(props: {
 
   const openFormTab = async (): Promise<void> => {
     if (busy !== null || effectiveMode === 'form') return
+    const requestedText = text
     setBusy('validate')
     setNotice(null)
     setHostError(null)
     setIssues([])
     try {
-      const result = await client.validatePolicy(text)
+      const result = await client.validatePolicy(requestedText)
+      if (textRef.current !== requestedText) return
       if (!result.ok) {
         setHostError(result.error)
         setIssues(result.error.issues ?? [])
@@ -257,7 +268,7 @@ function PolicyEditor(props: {
       setForm(nextForm)
       setText(policyJsonFromForm(nextForm, tenantId.trim().length > 0 ? tenantId : nextForm.tenantId))
       setMode('form')
-      setPolicyView(prev => prev === null ? prev : { ...prev, error: null, errorAt: null })
+      setPolicyView(prev => prev === null || prev.policy === null ? prev : { ...prev, error: null, errorAt: null })
     } catch (error: unknown) {
       setNotice({ kind: 'error', error })
     } finally {
@@ -268,11 +279,6 @@ function PolicyEditor(props: {
   const currentError = hostError ?? policyView?.error ?? null
   const currentIssues = currentError === null ? [] : issues.length > 0 ? issues : (currentError.issues ?? [])
   const showNoPolicy = policyView !== null && policyView.policy === null && policyView.error === null
-  const showFirstRunDraft = policyView !== null
-    && policyView.text === null
-    && policyView.policy === null
-    && (policyView.error === null || policyView.error.code === 'policy.read_failed')
-    && text.trim().length > 0
   return (
     <section className="ag-card" data-access-grants="policy-editor">
       <div className="ag-row ag-row--between">
@@ -321,7 +327,7 @@ function PolicyEditor(props: {
         </Alert>
       ) : null}
       {showNoPolicy ? <Alert kind="warn">{t('settings.policy.noPolicy')}</Alert> : null}
-      {showFirstRunDraft ? <Alert kind="warn">{t('settings.policy.firstRunDraft')}</Alert> : null}
+      {firstRunDraft ? <Alert kind="warn">{t('settings.policy.firstRunDraft')}</Alert> : null}
       {loadError === null ? null : <Alert kind="error">{errorText(loadError, t)}</Alert>}
       {currentError === null ? null : (
         <Alert kind="error">
@@ -398,7 +404,7 @@ function PolicyEditor(props: {
               data-access-grants="policy-text"
               spellCheck={false}
               value={text}
-              disabled={busy === 'save' || busy === 'reload'}
+              disabled={busy !== null}
               onChange={(event) => {
                 setText(event.target.value)
                 setNotice(null)
@@ -674,6 +680,7 @@ function SettingsPageView(props: SettingsPageProps & { readonly sessions: readon
   const [mode, setMode] = useState<PolicyEditorMode>('json')
   const [text, setText] = useState('')
   const [baseline, setBaseline] = useState('')
+  const [firstRunDraft, setFirstRunDraft] = useState(false)
   const [loadError, setLoadError] = useState<unknown>(null)
 
   useEffect(() => {
@@ -689,6 +696,7 @@ function SettingsPageView(props: SettingsPageProps & { readonly sessions: readon
         setBaseline(initial.baseline)
         setForm(initial.form)
         setMode(initial.mode)
+        setFirstRunDraft(initial.firstRunDraft)
         setLoadError(null)
       } catch (error: unknown) {
         if (!cancelled) setLoadError(error)
@@ -719,6 +727,8 @@ function SettingsPageView(props: SettingsPageProps & { readonly sessions: readon
         setText={setText}
         baseline={baseline}
         setBaseline={setBaseline}
+        firstRunDraft={firstRunDraft}
+        setFirstRunDraft={setFirstRunDraft}
         loadError={loadError}
       />
       <GrantsCard t={t} client={client} locale={locale} sessions={sessions} />

@@ -120,6 +120,7 @@ export const DSH_TOOL_SUGGESTIONS: readonly string[] = [
   'glob',
   'grep',
   'bash',
+  'run_code',
   'web_search',
   'web_fetch',
 ]
@@ -138,13 +139,19 @@ export function defaultPolicyDraft(tenantId: string): string {
   }, null, 2)}\n`
 }
 
+function isFirstRunPolicyView(view: Pick<PolicyView, 'text' | 'policy' | 'error'>): boolean {
+  return view.text === null
+    && view.policy === null
+    && (view.error === null || view.error.code === 'policy.read_failed')
+}
+
 /** Initial editor text: loaded text, or a safe deny-by-default first-run draft. */
 export function initialPolicyEditorText(
   view: Pick<PolicyView, 'text' | 'policy' | 'error'>,
   tenantId: string,
 ): string {
   const source = view.text ?? ''
-  if (source === '' && view.policy === null && (view.error === null || view.error.code === 'policy.read_failed')) {
+  if (source === '' && isFirstRunPolicyView(view)) {
     return defaultPolicyDraft(tenantId)
   }
   return source
@@ -374,10 +381,7 @@ export function initialPolicyEditorState(
     const text = policyJsonFromForm(form, tenant)
     return { mode: 'form', form, text, firstRunDraft: false, baseline: text }
   }
-  const firstRunDraft = view.text === null
-    && view.policy === null
-    && (view.error === null || view.error.code === 'policy.read_failed')
-    && initialText.trim().length > 0
+  const firstRunDraft = isFirstRunPolicyView(view) && initialText.trim().length > 0
   if (firstRunDraft) {
     const tenant = tenantId.trim().length > 0 ? tenantId : 'personal'
     return {

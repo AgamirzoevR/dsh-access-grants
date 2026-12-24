@@ -517,6 +517,17 @@ export const STYLES = `
 .ag-textarea--invalid {
   border-color: var(--dsw-alias-state-error-primary, #cf222e);
 }
+.ag-field--invalid .ag-input,
+.ag-field--invalid .ag-select,
+.ag-field--invalid .ag-textarea {
+  border-color: var(--dsw-alias-state-error-primary, #cf222e);
+}
+.ag-field--invalid .ag-suggestion-group,
+.ag-field--invalid .ag-ttl-list {
+  outline: 1px solid var(--dsw-alias-state-error-primary, #cf222e);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
 .ag-checkbox-group {
   display: flex;
   align-items: center;

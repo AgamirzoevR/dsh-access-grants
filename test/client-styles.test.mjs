@@ -19,6 +19,10 @@ test('policy editor controls use DSH tokens, focus rings and invalid-field styli
   assert.match(active, /var\(--dsw-alias-brand-primary/);
   const invalid = /\.ag-input--invalid,\s*\.ag-select--invalid,\s*\.ag-textarea--invalid\s*\{([^}]*)\}/.exec(STYLES)?.[1] ?? '';
   assert.match(invalid, /border-color:\s*var\(--dsw-alias-state-error-primary/);
+  const fieldInvalid = /\.ag-field--invalid \.ag-input,\s*\.ag-field--invalid \.ag-select,\s*\.ag-field--invalid \.ag-textarea\s*\{([^}]*)\}/.exec(STYLES)?.[1] ?? '';
+  assert.match(fieldInvalid, /border-color:\s*var\(--dsw-alias-state-error-primary/);
+  const ttlInvalid = /\.ag-field--invalid \.ag-suggestion-group,\s*\.ag-field--invalid \.ag-ttl-list\s*\{([^}]*)\}/.exec(STYLES)?.[1] ?? '';
+  assert.match(ttlInvalid, /var\(--dsw-alias-state-error-primary/);
   const ruleInvalid = /\.ag-rule-card--invalid\s*\{([^}]*)\}/.exec(STYLES)?.[1] ?? '';
   assert.match(ruleInvalid, /var\(--dsw-alias-state-error-primary/);
   const checkbox = /\.ag-checkbox input\s*\{([^}]*)\}/.exec(STYLES)?.[1] ?? '';

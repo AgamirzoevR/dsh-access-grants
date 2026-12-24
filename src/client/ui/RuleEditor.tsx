@@ -23,7 +23,7 @@ const RULE_ACTIONS: readonly Action[] = ['allow', 'ask', 'deny']
 const GRANT_SCOPES: readonly GrantScope[] = ['call', 'rule']
 
 function splitLines(value: string): string[] {
-  return value.replace(/\r\n?/g, '\n').split('\n').map(line => line.trim())
+  return value.replace(/\r\n?/g, '\n').split('\n')
 }
 
 function toggleListValue<T extends string>(
@@ -132,6 +132,7 @@ function GrantEditor(props: {
   const { t, grant, disabled, fieldInvalid, onChange } = props
   const baseId = useId()
   const [customTtl, setCustomTtl] = useState('')
+  const ttlInvalid = fieldInvalid('grant.ttl')
 
   const addCustomTtl = (): void => {
     const value = customTtl.trim()
@@ -145,9 +146,14 @@ function GrantEditor(props: {
 
   return (
     <div className="ag-form">
-      <div className={`ag-field${fieldInvalid('grant.ttl') ? ' ag-field--invalid' : ''}`}>
+      <div className={`ag-field${ttlInvalid ? ' ag-field--invalid' : ''}`}>
         <span id={`${baseId}-ttl-label`} className="ag-field-label">{t('rule.grant.ttl')}</span>
-        <div className="ag-suggestion-group" role="group" aria-labelledby={`${baseId}-ttl-label`}>
+        <div
+          className="ag-suggestion-group"
+          role="group"
+          aria-labelledby={`${baseId}-ttl-label`}
+          aria-invalid={ttlInvalid || undefined}
+        >
           <span className="ag-field-hint">{t('rule.grant.ttlPresets')}</span>
           {GRANT_TTL_PRESETS.map((preset) => {
             const checked = grant.ttl.includes(preset)
@@ -195,11 +201,12 @@ function GrantEditor(props: {
           </label>
           <input
             id={`${baseId}-ttl-custom`}
-            className="ag-input"
+            className={`ag-input${ttlInvalid ? ' ag-input--invalid' : ''}`}
             data-access-grants="grant-ttl-input"
             placeholder={t('rule.grant.ttlCustomPlaceholder')}
             value={customTtl}
             disabled={disabled}
+            aria-invalid={ttlInvalid || undefined}
             onChange={(event) => { setCustomTtl(event.target.value) }}
             onKeyDown={(event) => {
               if (event.key !== 'Enter') return
