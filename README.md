@@ -34,7 +34,7 @@
 
 1. Откройте DSH Web UI: **Plugins → «Добавить плагин» → «Установить сторонний плагин» → «Пользовательский адрес»**.
 2. Укажите одно из:
-   - `dsh-access-grants` или `dsh-access-grants@0.1.0` — после публикации пакета в npm-реестре (рекомендуемый канал; см. [`docs/PUBLISHING.md`](docs/PUBLISHING.md));
+   - `dsh-access-grants` или `dsh-access-grants@0.1.1` — после публикации пакета в npm-реестре (рекомендуемый канал; см. [`docs/PUBLISHING.md`](docs/PUBLISHING.md));
    - URL или локальный путь к готовому `.tgz` из GitHub Release (альтернатива; файл создаётся `npm pack`).
 3. DSH установит пакет, добавит `dsh-access-grants` в `dsh.profile.bundles` и сам вставит строку `access-grants` из `cordis.patch.yml` (после установки диалог может предложить нажать «Включить сейчас»). Ручная правка профиля не требуется; поле также принимает локальный путь к `.tgz`.
 
@@ -42,8 +42,8 @@
 
 ```sh
 # после публикации или из готового tarball:
-dsh plugin --profile personal add dsh-access-grants@0.1.0
-dsh plugin --profile personal add ./dsh-access-grants-0.1.0.tgz
+dsh plugin --profile personal add dsh-access-grants@0.1.1
+dsh plugin --profile personal add ./dsh-access-grants-0.1.1.tgz
 
 # или из checkout (сначала сборка; пакет — bundle, активация автоматическая):
 npm ci
@@ -62,7 +62,7 @@ dsh --profile personal
 
 Конфигурация не обязательна: `tenantId` по умолчанию `personal`, `policyPath` — `<DSH_HOME>/access-grants/policy.json`, `dataDir` — `<DSH_HOME>/permission-grants/<tenantId>` (`$DSH_HOME` по умолчанию `~/.dsh`, в Windows `C:\Users\<user>\.dsh`).
 
-При старте плагин (если включено редактирование политики, `allowPolicyEdit: true` по умолчанию) безопасно создаёт родительский каталог политики вне workspace (с проверкой symlink/прав), но **не создаёт файл политики и не включает скрытых `allow`-правил**. До первого сохранения политики плагин работает fail closed: все вызовы инструментов отклоняются с `POLICY_UNAVAILABLE`, ошибка видна в Settings и аудите. Если DSH запущен из каталога-предка `DSH_HOME` (например, из домашнего каталога), дефолтные пути попадают в process workspace и плагин отказывается активироваться fail closed — запускайте DSH из рабочего проекта вне `DSH_HOME` или задайте пути явно. Чтобы начать работу:
+При старте плагин (если включено редактирование политики, `allowPolicyEdit: true` по умолчанию) безопасно создаёт родительский каталог политики вне workspace (с проверкой symlink/прав), но **не создаёт файл политики и не включает скрытых `allow`-правил**. До первого сохранения политики плагин работает fail closed: все вызовы инструментов отклоняются с `POLICY_UNAVAILABLE`, ошибка видна в Settings и аудите. Если `DSH_HOME` находится строго внутри `process.cwd()` (например, DSH Desktop запущен из домашнего каталога), этот `cwd` не добавляется в статические workspace roots для дефолтных путей под `DSH_HOME`; явные `workspaceRoots` и рабочие каталоги живых сессий по-прежнему проверяются fail closed. Если `DSH_HOME` совпадает с рабочей областью или вложен в неё, плагин отказывается активироваться fail closed. При отсутствии файла политики редактор Settings предзаполняется безопасным черновиком `defaultAction: "deny"` (он не сохраняется автоматически). Чтобы начать работу:
 
 1. Откройте **Settings → «Права доступа»** (Settings → Access grants).
 2. Вставьте корректную JSON-политику с `"tenantId": "personal"` (пример ниже) и нажмите «Сохранить». Файл будет атомарно записан в `<DSH_HOME>/access-grants/policy.json`.

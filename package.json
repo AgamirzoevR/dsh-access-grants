@@ -1,6 +1,6 @@
 {
   "name": "dsh-access-grants",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Fine-grained, verifiable tool access grants for DeepSeek Harness (DSH) sessions.",
   "license": "MIT",
   "type": "module",
