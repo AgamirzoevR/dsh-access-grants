@@ -43,7 +43,17 @@ To complete 0.2.2 e2e later (requires explicit permission to install its package
 - `src/dsh-types.ts`, `src/ambient.d.ts`: local structural contracts so the repo type-checks without installing DSH packages.
 - Contract tests: `test/compat.test.mjs`, `test/compat-host.test.mjs`, `test/compat-client.test.mjs` cover both version shapes.
 
-### 5. Known limitations inherited from the Web UI (Stage 3)
+### 5. Path resolution behavior (feature 02)
+
+- Path-bearing tool calls (`read`, `read_image`, `write`, `edit`, `apply_patch`, `glob`/`grep`, unknown tools with explicit path arguments) are resolved to lexical and canonical (`realpath`) forms. Symlinks/junctions inside a workspace pointing outside it or to a denied path cannot bypass rules: the strictest result of lexical and real evaluation wins, and `guard` re-resolves paths to catch swaps; broken links/loops fail closed with `PATH_RESOLUTION_FAILED`.
+- Behavior change: a relative path with no session `cwd` fails closed with `PATH_RESOLUTION_FAILED`; absolute paths still resolve without `cwd`. A non-empty `cwd` that is invalid, missing or unresolvable fails closed for every path-bearing call, even with absolute targets. `SessionHeader.cwd` validation continues to reject empty strings; the resolver treats empty `cwd` as absent.
+- Opaque tools with no extracted paths (`bash`, `web_search`, `web_fetch`, `apply_patch` with no path headers, etc.) are not covered by path resolution and behave as before.
+- When lexical and real paths differ, approval shows the resolved path and does not offer TTL grant options; suppressed TTL option labels are rejected as `APPROVAL_INVALID_OPTION` (other unoffered labels as `APPROVAL_INVALID_ANSWER`). One-time approval remains available. Lexical grants do not cover changed real paths.
+- Residual TOCTOU: `guard` performs fresh `lstat`/`realpath` checks immediately before execution, but a path/link replacement between `guard` and actual tool execution remains outside plugin control.
+- Residual lexical normalization: `..` segments in raw arguments are collapsed before link resolution (same as capability extraction); a raw symlink/junction + `..` combination on POSIX can reach a different OS target than the normalized capability (documented in `docs/SECURITY.md`).
+- Both supported DSH versions expose `SessionHeader.cwd`; the behavior is host-side and DSH-version independent. Real e2e on `0.2.2-rc.1` remains unverified (see section 3).
+
+### 6. Known limitations inherited from the Web UI (Stage 3)
 
 - `useNow` refreshes every 5 s and also reads `Date.now()` on render so a fresh grant is not hidden by a stale tick; the host clock remains authoritative for enforcement. Clock rollback keeps the larger loaded value (fail closed display).
 - DOM bridge for “Open settings” depends on DSH Settings modal/menu markup and localized section label; silent degradation to manual navigation on markup changes (never grants access).
@@ -96,7 +106,17 @@ To complete 0.2.2 e2e later (requires explicit permission to install its package
 - `src/dsh-types.ts`, `src/ambient.d.ts`: локальные структурные контракты для typecheck без установки пакетов DSH.
 - Контрактные тесты: `test/compat.test.mjs`, `test/compat-host.test.mjs`, `test/compat-client.test.mjs` покрывают формы обеих версий.
 
-### 5. Известные ограничения, унаследованные от Web UI (Этап 3)
+### 5. Поведение разрешения путей (фича 02)
+
+- Вызовы инструментов с путями (`read`, `read_image`, `write`, `edit`, `apply_patch`, `glob`/`grep`, неизвестные инструменты с явными path-аргументами) разрешаются в лексическую и каноническую (`realpath`) формы. Symlink/junction внутри рабочей области, ведущие наружу или на запрещённый путь, не обходят правила: выбирается строжайший результат лексической и реальной оценки, а `guard` разрешает пути заново, чтобы поймать подмену; битые ссылки/loop → fail closed с `PATH_RESOLUTION_FAILED`.
+- Изменение поведения: относительный путь без `cwd` сессии завершается fail closed с `PATH_RESOLUTION_FAILED`; абсолютные пути работают и без `cwd`. Непустой `cwd`, который невалиден, отсутствует или не резолвится, завершает fail closed любой вызов с путями, даже с абсолютными целями. Валидация `SessionHeader.cwd` по-прежнему отвергает пустую строку; резолвер трактует пустой `cwd` как отсутствие.
+- Непрозрачные инструменты без извлечённых путей (`bash`, `web_search`, `web_fetch`, `apply_patch` без path-заголовков и т.п.) не покрываются разрешением путей и работают как прежде.
+- При расхождении лексического и реального путей approval показывает реальный путь и не предлагает TTL-опции гранта; подавленные TTL-метки отклоняются как `APPROVAL_INVALID_OPTION` (прочие не предложенные метки — как `APPROVAL_INVALID_ANSWER`). Одноразовое подтверждение остаётся доступным. Гранты по лексическому пути не покрывают изменившийся реальный путь.
+- Остаточное TOCTOU: `guard` выполняет свежие проверки `lstat`/`realpath` непосредственно перед выполнением, но подмена пути/ссылки между `guard` и фактическим выполнением инструмента остаётся вне контроля плагина.
+- Остаточная лексическая нормализация: сегменты `..` в сырых аргументах схлопываются до разрешения ссылок (как при извлечении capability); комбинация symlink/junction + `..` в сыром аргументе на POSIX может вести на иную цель ОС, чем нормализованная capability (описано в `docs/SECURITY.md`).
+- Обе поддерживаемые версии DSH предоставляют `SessionHeader.cwd`; поведение находится на стороне хоста и не зависит от версии DSH. Реальный e2e на `0.2.2-rc.1` остаётся непроверенным (см. раздел 3).
+
+### 6. Известные ограничения, унаследованные от Web UI (Этап 3)
 
 - `useNow` обновляется каждые 5 с и дополнительно читает `Date.now()` на рендере, чтобы свежий грант не скрывался отставшим тиком; для принудительного исполнения авторитетны часы хоста. При откате часов удерживается большее значение (fail-closed отображение).
 - DOM-мост «Открыть настройки» зависит от разметки модалки/меню Settings и локализованной подписи секции; при изменении разметки молча деградирует до ручного перехода (права не выдаёт).
