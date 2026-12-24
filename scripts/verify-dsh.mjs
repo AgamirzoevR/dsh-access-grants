@@ -6,17 +6,21 @@
  * package plus a test driver. Scenarios cover the full host contour: allow/
  * deny/ask, approval grants and revocation, TTL/uses, restart/resume, subagent
  * inheritance, session settings, owner-only Remote, headless no-answerer,
- * corrupt policy recovery and rejection of a policy inside the workspace.
+ * corrupt policy recovery, rejection of a policy inside the workspace and
+ * path resolution through a deterministic workspace directory junction that
+ * escapes outside or targets an explicitly denied real path.
  */
 
 import { spawn, spawnSync } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { realpathSync } from 'node:fs'
+import { cp, lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const projectRoot = path.resolve(import.meta.dirname, '..')
 const defaultDsh = 'C:/Users/user/AppData/Local/Programs/DeepSeek Harness/resources/runtime/cli/bin/dsh.cmd'
+const DIRECTORY_LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir'
 
 function isMain() {
   if (!process.argv[1]) return false
@@ -36,7 +40,7 @@ async function exists(target) {
   }
 }
 
-function validPolicy() {
+function validPolicy(extraRules = []) {
   return {
     version: 1,
     tenantId: 'acme',
@@ -63,6 +67,7 @@ function validPolicy() {
         grant: { ttl: ['15m'], maxUses: 1, subagents: false, agents: ['main'] },
       },
       { id: 'echo-allow', match: { tools: ['ag_echo'] }, action: 'allow' },
+      ...extraRules,
     ],
     sessionProfiles: [
       {
@@ -74,10 +79,49 @@ function validPolicy() {
   }
 }
 
+function toPosixPath(value) {
+  return value.replaceAll('\\', '/')
+}
+
+async function createDirectoryLinkOrThrow(target, linkPath) {
+  try {
+    await symlink(target, linkPath, DIRECTORY_LINK_TYPE)
+  } catch (error) {
+    const detail = error instanceof Error
+      ? `${String(error.code ?? 'ERROR')}: ${error.message}`
+      : String(error)
+    throw new Error(
+      `Cannot create deterministic directory ${DIRECTORY_LINK_TYPE} fixture ${linkPath} -> ${target} (${detail}); `
+      + 'path-resolution e2e requires an environment that can create directory junctions/symlinks',
+    )
+  }
+  let info
+  try {
+    info = await lstat(linkPath)
+  } catch (error) {
+    throw new Error(`Cannot inspect created directory-link fixture ${linkPath}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (!info.isSymbolicLink()) {
+    throw new Error(`Deterministic fixture ${linkPath} was created but is not a symlink/junction`)
+  }
+}
+
+async function preparePathResolutionFixture(root, workspace) {
+  const outside = path.join(root, 'outside')
+  const srcDir = path.join(workspace, 'src')
+  const linkPath = path.join(srcDir, 'escape-link')
+  await mkdir(srcDir, { recursive: true })
+  await mkdir(outside, { recursive: true })
+  await writeFile(path.join(outside, 'outside.txt'), 'TOP-SECRET-OUTSIDE\n', 'utf8')
+  await writeFile(path.join(outside, 'protected.txt'), 'TOP-SECRET-PROTECTED\n', 'utf8')
+  await createDirectoryLinkOrThrow(outside, linkPath)
+  return toPosixPath(realpathSync.native(outside))
+}
+
 async function linkOrCopyPackage(source, destination) {
   await mkdir(path.dirname(destination), { recursive: true })
   try {
-    await symlink(source, destination, process.platform === 'win32' ? 'junction' : 'dir')
+    await symlink(source, destination, DIRECTORY_LINK_TYPE)
   } catch {
     await mkdir(destination, { recursive: true })
     for (const entry of ['package.json', 'lib', 'locale', 'docs', 'README.md']) {
@@ -113,11 +157,27 @@ async function prepareHarness(scenario, options = {}) {
   await mkdir(workspace, { recursive: true })
   await mkdir(policyDir, { recursive: true })
   await mkdir(driverDir, { recursive: true })
-  await writeFile(validPolicyPath, `${JSON.stringify(validPolicy(), null, 2)}\n`, 'utf8')
+  const extraRules = []
+  if (scenario === 'path-resolution') {
+    let realOutside
+    try {
+      realOutside = await preparePathResolutionFixture(root, workspace)
+    } catch (error) {
+      await rm(root, { recursive: true, force: true }).catch(() => undefined)
+      throw error
+    }
+    extraRules.push({
+      id: 'deny-protected',
+      match: { paths: [`${realOutside}/protected.txt`] },
+      action: 'deny',
+    })
+  }
+  const policy = validPolicy(extraRules)
+  await writeFile(validPolicyPath, `${JSON.stringify(policy, null, 2)}\n`, 'utf8')
   if (scenario === 'bad-policy') {
     await writeFile(policyPath, '{"version": 1, "tenantId": "acme", "rules": [', 'utf8')
   } else {
-    await writeFile(policyPath, `${JSON.stringify(validPolicy(), null, 2)}\n`, 'utf8')
+    await writeFile(policyPath, `${JSON.stringify(policy, null, 2)}\n`, 'utf8')
   }
 
   await linkOrCopyPackage(projectRoot, path.join(profileDir, 'node_modules', 'dsh-access-grants'))
@@ -343,6 +403,7 @@ export async function verifyDsh(options = {}) {
   await run('main+resume', () => runMainAndResume(options))
   await run('bad-policy', () => runSimpleScenario('bad-policy', options))
   await run('workspace-policy', () => runSimpleScenario('workspace-policy', options))
+  await run('path-resolution', () => runSimpleScenario('path-resolution', options))
 
   const checks = results.flatMap(result => prefixChecks(result.report.checks ?? [], result.label))
   const phases = results.map(result => ({
