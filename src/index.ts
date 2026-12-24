@@ -19,7 +19,7 @@ import type {
   UserQuestionsService,
 } from './dsh-types.ts'
 import { createColdHeaderLookupFromContext, guardDenialString, hasLiveOwnerClient } from './compat/dsh.ts'
-import { resolveHostConfig } from './host/config.ts'
+import { resolveHostConfig, staticWorkspaceRootsFor } from './host/config.ts'
 import { AuditLog } from './host/audit-log.ts'
 import { PolicyManager, isPathInsideAnyRoot } from './host/policy-manager.ts'
 import { TenantStore } from './host/tenant-store.ts'
@@ -58,12 +58,11 @@ function sessionArg(args: readonly unknown[]): SessionLike | undefined {
  */
 export function apply(ctx: HostContext, rawConfig: unknown): void {
   const config = resolveHostConfig(rawConfig)
-  const staticWorkspaceRoots = [...config.workspaceRoots, process.cwd()]
+  const staticWorkspaceRoots = staticWorkspaceRootsFor(config, process.cwd())
   if (isPathInsideAnyRoot(config.dataDir, staticWorkspaceRoots)) {
     throw new Error(
       'access-grants: config.dataDir must not be inside a workspace '
-      + '(default state is under <DSH_HOME>/permission-grants/<tenantId>; launch DSH from a project directory outside DSH_HOME '
-      + 'or configure dataDir/policyPath explicitly outside workspaces)',
+      + '(default state is under <DSH_HOME>/permission-grants/<tenantId>; configure dataDir/policyPath outside workspace roots)',
     )
   }
   const logger = ctx.logger as LoggerLike | undefined

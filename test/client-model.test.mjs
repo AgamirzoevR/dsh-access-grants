@@ -6,6 +6,7 @@ import {
   approvalChoices,
   buildSessionSettingsUpdate,
   defaultApprovalChoice,
+  defaultPolicyDraft,
   errorText,
   formatDateTime,
   formatDurationMs,
@@ -14,6 +15,7 @@ import {
   grantIsActiveAt,
   grantIsExpiringSoon,
   grantRemainingUses,
+  initialPolicyEditorText,
   isAccessGrantsApprovalQuestion,
   localizeIssue,
   localizePolicyError,
@@ -257,4 +259,33 @@ test('settings draft helpers only offer stricter actions and preserve sessionId'
   assert.deepEqual(empty, { sessionId: 's-1', settings: null });
   const profileOnly = buildSessionSettingsUpdate('s-1', { profileId: 'strict', tightenings: { 'read-src': '' } }, policy);
   assert.deepEqual(profileOnly, { sessionId: 's-1', settings: { profileId: 'strict' } });
+});
+
+test('first-run policy editor draft is deny-by-default and never replaces loaded or invalid text', () => {
+  const draft = defaultPolicyDraft('personal');
+  const parsed = JSON.parse(draft);
+  assert.equal(parsed.version, 1);
+  assert.equal(parsed.tenantId, 'personal');
+  assert.equal(parsed.defaultAction, 'deny');
+  assert.deepEqual(parsed.rules, []);
+  assert.deepEqual(parsed.sessionProfiles, []);
+  assert.equal(draft.endsWith('\n'), true);
+  assert.equal(JSON.parse(defaultPolicyDraft('   ')).tenantId, 'personal');
+
+  assert.equal(
+    initialPolicyEditorText({ text: null, policy: null, error: null }, 'personal'),
+    draft,
+  );
+  assert.equal(
+    initialPolicyEditorText({ text: null, policy: null, error: { code: 'policy.read_failed', message: 'missing' } }, 'personal'),
+    draft,
+  );
+  assert.equal(
+    initialPolicyEditorText({ text: null, policy: null, error: { code: 'policy.invalid_json', message: 'bad' } }, 'personal'),
+    '',
+  );
+  assert.equal(
+    initialPolicyEditorText({ text: '{"version":1}', policy: { version: 1 }, error: null }, 'personal'),
+    '{"version":1}',
+  );
 });

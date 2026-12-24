@@ -201,7 +201,7 @@ export const STYLES = `
 .ag-btn--primary {
   border-color: transparent;
   background: var(--dsw-alias-button-primary-fill, #2563eb);
-  color: var(--dsw-alias-label-on-color, #ffffff);
+  color: var(--dsw-alias-label-primary-foreground, var(--dsw-alias-label-on-color, #ffffff));
 }
 .ag-btn--primary:hover:not(:disabled) {
   background: var(--dsw-alias-button-primary-hover, #1d4ed8);

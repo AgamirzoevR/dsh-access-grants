@@ -34,7 +34,7 @@ The package is a **bundle** (`dsh.bundle.patch: "./cordis.patch.yml"`), so DSH a
 
 1. Open DSH Web UI: **Plugins → Add plugin → Install third-party plugin → Custom address**.
 2. Enter one of:
-   - `dsh-access-grants` or `dsh-access-grants@0.1.0` - after publishing the package to the npm registry (recommended channel; see [`docs/PUBLISHING.md`](docs/PUBLISHING.md));
+   - `dsh-access-grants` or `dsh-access-grants@0.1.1` - after publishing the package to the npm registry (recommended channel; see [`docs/PUBLISHING.md`](docs/PUBLISHING.md));
    - a GitHub Release `.tgz` URL or local path (alternative; create the file with `npm pack`).
 3. DSH installs the package, adds `dsh-access-grants` to `dsh.profile.bundles`, and inserts the `access-grants` row from `cordis.patch.yml` automatically (the dialog may offer **Enable now** after installation). No manual profile edit is required; the field also accepts a local `.tgz` path.
 
@@ -42,8 +42,8 @@ The package is a **bundle** (`dsh.bundle.patch: "./cordis.patch.yml"`), so DSH a
 
 ```sh
 # after publication or from a ready tarball:
-dsh plugin --profile personal add dsh-access-grants@0.1.0
-dsh plugin --profile personal add ./dsh-access-grants-0.1.0.tgz
+dsh plugin --profile personal add dsh-access-grants@0.1.1
+dsh plugin --profile personal add ./dsh-access-grants-0.1.1.tgz
 
 # or from a checkout (build first; it is a bundle, so activation is automatic):
 npm ci
@@ -62,7 +62,7 @@ dsh --profile personal
 
 Configuration is optional: `tenantId` defaults to `personal`, `policyPath` to `<DSH_HOME>/access-grants/policy.json`, `dataDir` to `<DSH_HOME>/permission-grants/<tenantId>` (`$DSH_HOME` defaults to `~/.dsh`, on Windows `C:\Users\<user>\.dsh`).
 
-At startup, when policy editing is enabled (`allowPolicyEdit: true`, the default), the plugin safely creates the policy parent directory outside workspaces (with symlink/permission checks), but **does not create a policy file and enables no hidden `allow` rules**. Until the first policy is saved, the plugin fails closed: every tool call is denied with `POLICY_UNAVAILABLE`, and the error is visible in Settings and audit. If DSH is launched from an ancestor of `DSH_HOME` (for example the user home directory), default paths lie inside the process workspace and plugin activation is rejected fail closed - launch DSH from a project directory outside `DSH_HOME` or configure the paths explicitly. To get started:
+At startup, when policy editing is enabled (`allowPolicyEdit: true`, the default), the plugin safely creates the policy parent directory outside workspaces (with symlink/permission checks), but **does not create a policy file and enables no hidden `allow` rules**. Until the first policy is saved, the plugin fails closed: every tool call is denied with `POLICY_UNAVAILABLE`, and the error is visible in Settings and audit. If `DSH_HOME` lies strictly inside `process.cwd()` (for example DSH Desktop launched from the user home directory), that `cwd` is not added to the static workspace roots for default paths under `DSH_HOME`; explicit `workspaceRoots` and live session working directories are still checked fail closed. If `DSH_HOME` equals or is nested inside a workspace root, plugin activation is rejected fail closed. When no policy file exists, the Settings editor is prefilled with a safe `defaultAction: "deny"` draft (never saved automatically). To get started:
 
 1. Open **Settings → Access grants**.
 2. Paste a valid JSON policy with `"tenantId": "personal"` (see the example below) and click Save. The file is atomically written to `<DSH_HOME>/access-grants/policy.json`.

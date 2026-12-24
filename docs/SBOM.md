@@ -4,7 +4,7 @@
 
 ### 1. Summary
 
-- Package: `dsh-access-grants@0.1.0` (MIT), ESM host plugin + lazy-CJS browser bundle + DSH bundle patch (`cordis.patch.yml`).
+- Package: `dsh-access-grants@0.1.1` (MIT), ESM host plugin + lazy-CJS browser bundle + DSH bundle patch (`cordis.patch.yml`).
 - **Runtime dependencies: NONE** (`dependencies` is absent; `optionalDependencies`/bundled deps absent).
 - **Network / telemetry: NONE** in plugin source (`src/`): no `fetch`/`http`/`https`/WebSocket/XMLHttpRequest/EventSource/sendBeacon, no `child_process`, `eval`, `new Function`, dynamic `import()`/`require()`, native modules. Enforced by gates.
 - **No third-party bundled code**: the client allowlist is the DSH baseline set `react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`; the current `lib/client.js` requires only `react`, `react-dom`, `react/jsx-runtime`. Server entry keeps Node built-ins and peer `@deepseek-ai/*` external.
@@ -78,7 +78,7 @@ Static file scan scope: `src/**/*.{ts,tsx,js,mjs,cjs}`. No source file imports n
 
 ### 1. Кратко
 
-- Пакет: `dsh-access-grants@0.1.0` (MIT), ESM host-плагин + lazy-CJS browser bundle + bundle-патч DSH (`cordis.patch.yml`).
+- Пакет: `dsh-access-grants@0.1.1` (MIT), ESM host-плагин + lazy-CJS browser bundle + bundle-патч DSH (`cordis.patch.yml`).
 - **Runtime-зависимостей НЕТ** (`dependencies` отсутствует; `optionalDependencies`/bundled отсутствуют).
 - **Сеть/телеметрия: НЕТ** в исходниках плагина (`src/`): нет `fetch`/`http`/`https`/WebSocket/XMLHttpRequest/EventSource/sendBeacon, `child_process`, `eval`, `new Function`, динамических `import()`/`require()`, нативных модулей; проверяется гейтами.
 - **Сторонний код не бандлится**: разрешённый список клиента — baseline-модули DSH `react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`; текущий `lib/client.js` требует только `react`, `react-dom`, `react/jsx-runtime`. Серверный бандл оставляет Node built-ins и peer `@deepseek-ai/*` внешними.

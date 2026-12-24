@@ -17,7 +17,7 @@ DSH `installBundle` и Plugins UI принимают только bundle-пак�
   - одна `- insert:`-строка `id: access-grants`, `name: dsh-access-grants`;
   - без `config`: все значения берутся из дефолтов `Config`/`resolveHostConfig`;
   - строка не переопределяет `conversation.input.permission` и другие встроенные строки.
-- `package.json`: `dsh.manifestVersion: 1`, `dsh.bundle.patch: "./cordis.patch.yml"`, сохранён `dsh.client`; `cordis.patch.yml` добавлен в `files`. Версия поднята до `0.1.0` (первый публикуемый bundle-релиз), `prepack` запускает `npm run build`, чтобы `npm pack`/`npm publish` всегда включали собранный `lib/`.
+- `package.json`: `dsh.manifestVersion: 1`, `dsh.bundle.patch: "./cordis.patch.yml"`, сохранён `dsh.client`; `cordis.patch.yml` добавлен в `files`. Версия поднята до `0.1.0` (первый публикуемый bundle-релиз; `0.1.1` — исправление запуска DSH Desktop из предка `DSH_HOME`), `prepack` запускает `npm run build`, чтобы `npm pack`/`npm publish` всегда включали собранный `lib/`.
 - Tarball содержит `lib/`, `locale/`, `cordis.patch.yml`, README и выбранную документацию; `src/`, `test/`, `scripts/` и локальные `docs/SPEC.md`/`docs/PROGRESS.md`/`docs/plans/` в него не попадают (`scripts/check-pack.mjs`, тест `bundle-packaging.test.mjs`).
 - Install/postinstall-скриптов нет: установка не выполняет код пакета на этапе pnpm.
 
@@ -37,7 +37,7 @@ DSH `installBundle` и Plugins UI принимают только bundle-пак�
   - существующий symlink-каталог или не-каталог отклоняет (`policy.symlink` / `policy.path_invalid`); чтение/сохранение также отклоняют symlink/не-каталог родителя; существующий обычный каталог не меняет;
   - никогда не создаёт файл политики.
 - **Стартовая политика не создаётся автоматически**: нет скрытых `allow`. До сохранения владельцем корректной политики плагин остаётся в fail-closed состоянии (`policy=null`, вызовы инструментов → `POLICY_UNAVAILABLE`, ошибка в snapshot/аудите). Владелец открывает Settings → «Права доступа», вставляет политику с `"tenantId": "personal"` и сохраняет её; `savePolicy` пишет в дефолтный путь, родитель которого уже создан.
-- Защита `POLICY_IN_WORKSPACE` / `STATE_IN_WORKSPACE` и проверки в `apply` (`dataDir` внутри workspace → отказ загрузки) не ослаблены. Если `DSH_HOME` сам находится внутри workspace, дефолтные пути тоже попадают в workspace и отклоняются существующими проверками (fail closed). В частности, запуск DSH из каталога-предка `DSH_HOME` (например, из домашнего каталога) не активирует плагин: DSH продолжает работу с предупреждением, а владельцу нужно запускать DSH из рабочего проекта или явно задать пути вне workspaces.
+- Защита `POLICY_IN_WORKSPACE` / `STATE_IN_WORKSPACE` и проверки в `apply` (`dataDir` внутри workspace → отказ загрузки) не ослаблены. Если `DSH_HOME` совпадает с workspace или вложен в него, дефолтные пути попадают в workspace и отклоняются существующими проверками (fail closed). Если `DSH_HOME` находится строго внутри `process.cwd()` (типичный случай DSH Desktop, запущенного из домашнего каталога), `process.cwd()` не добавляется в статические workspace roots для дефолтных путей под `DSH_HOME`; явные `workspaceRoots` и `cwd` живых сессий по-прежнему проверяются. При отсутствии файла политики редактор Settings предзаполняется клиентским черновиком `defaultAction: "deny"` (не сохраняется автоматически), чтобы владелец мог сразу сохранить безопасную стартовую политику.
 
 ## Последствия и ограничения
 

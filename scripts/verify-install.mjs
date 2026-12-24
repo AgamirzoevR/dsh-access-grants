@@ -3,8 +3,9 @@
  * Real install-path check against the locally installed DSH (0.3.0-rc.5):
  * packs this package, installs the tarball into an isolated profile via
  * `dsh plugin add`, confirms automatic bundle activation without editing the
- * profile's cordis.patch.yml, and boots the default-configured plugin with a
- * driver loaded through a separate --patch overlay.
+ * profile's cordis.patch.yml, and boots the default-configured plugin from a
+ * cwd that is an ancestor of DSH_HOME (as DSH Desktop does from the user home)
+ * with a driver loaded through a separate --patch overlay.
  */
 
 import { spawn, spawnSync } from 'node:child_process'
@@ -232,7 +233,7 @@ export async function verifyInstall(options = {}) {
         INSTALL_DRIVER_WORKSPACE: workspace,
         INSTALL_DRIVER_HOME: home,
       },
-      workspace,
+      root,
       reportPath,
       options.timeoutMs ?? 30000,
     )
