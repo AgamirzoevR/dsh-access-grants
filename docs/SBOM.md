@@ -49,13 +49,13 @@ No other packages are allowed; `npm run check:zero-deps` rejects unexpected devD
 Tracked repository files (`git ls-files`):
 
 - **Root**: `package.json`, `package-lock.json`, `tsconfig.json`, `tsconfig.build.json`, `README.md`, `README.en.md`, `AGENTS.md`, `.gitignore`.
-- **Host source (`src/`)**: `index.ts`, `identity.ts`, `dsh-types.ts`, `ambient.d.ts`; `compat/dsh.ts`, `compat/client.ts`; `host/{atomic-file,audit-log,capability,config,file-safety,policy-manager,remote,runtime,schema,tenant-store,validation}.ts`; `shared/approval.ts`.
+- **Host source (`src/`)**: `index.ts`, `identity.ts`, `dsh-types.ts`, `ambient.d.ts`; `compat/dsh.ts`, `compat/client.ts`; `host/{atomic-file,audit-log,capability,config,file-safety,path-resolution,policy-manager,remote,runtime,schema,tenant-store,validation}.ts`; `shared/approval.ts`.
 - **Core (`src/core/`)**: `types.ts`, `limits.ts`, `guards.ts`, `duration.ts`, `path.ts`, `policy.ts`, `agents.ts`, `rules.ts`, `grants.ts`, `settings.ts`, `evaluate.ts`, `index.ts` (pure, no Node/DSH/I/O/clock; `check:core`).
 - **Client (`src/client/`)**: `index.ts`, `remote.ts`, `store.ts`, `model.ts`, `locales.ts`, `approval-select.ts`, `actions.ts`, `ui/{ApprovalCard,HeaderChip,SessionPanel,SettingsPage,common}.tsx`, `ui/styles.ts`.
 - **Locale metadata**: `locale/en.json`, `locale/ru.json`.
 - **Scripts**: `build.mjs`, `clean.mjs`, `check-zero-deps.mjs`, `check-banned-apis.mjs`, `check-core-autonomy.mjs`, `check-locale.mjs`, `check-client-bundle.mjs`, `verify-dsh.mjs`, `ui-harness.mjs`.
 - **Tests**: `test/*.test.mjs` (unit, contract, hardening, fuzzing, gate tests) and `test/fixtures/{stage2-driver,ui-driver}.mjs` (test-only DSH drivers, not part of `src/`).
-- **Docs**: `docs/{SECURITY,COMPATIBILITY,AUDIT,SBOM,GLOSSARY,SPIKE}.md`, `docs/sbom.cdx.json`, `docs/adr/0001`–`0007`. Local working documents `docs/SPEC.md` and `docs/PROGRESS.md` are intentionally not committed.
+- **Docs**: `docs/{SECURITY,COMPATIBILITY,AUDIT,SBOM,GLOSSARY,SPIKE}.md`, `docs/sbom.cdx.json`, `docs/adr/0001`–`0008`. Local working documents `docs/SPEC.md` and `docs/PROGRESS.md` are intentionally not committed.
 
 ### 5. Verification commands
 
@@ -121,13 +121,13 @@ Static file scan scope: `src/**/*.{ts,tsx,js,mjs,cjs}`. No source file imports n
 Отслеживаемые файлы репозитория (`git ls-files`):
 
 - **Корень**: `package.json`, `package-lock.json`, `tsconfig.json`, `tsconfig.build.json`, `README.md`, `README.en.md`, `AGENTS.md`, `.gitignore`.
-- **Host (`src/`)**: `index.ts`, `identity.ts`, `dsh-types.ts`, `ambient.d.ts`; `compat/dsh.ts`, `compat/client.ts`; `host/{atomic-file,audit-log,capability,config,file-safety,policy-manager,remote,runtime,schema,tenant-store,validation}.ts`; `shared/approval.ts`.
+- **Host (`src/`)**: `index.ts`, `identity.ts`, `dsh-types.ts`, `ambient.d.ts`; `compat/dsh.ts`, `compat/client.ts`; `host/{atomic-file,audit-log,capability,config,file-safety,path-resolution,policy-manager,remote,runtime,schema,tenant-store,validation}.ts`; `shared/approval.ts`.
 - **Ядро (`src/core/`)**: `types.ts`, `limits.ts`, `guards.ts`, `duration.ts`, `path.ts`, `policy.ts`, `agents.ts`, `rules.ts`, `grants.ts`, `settings.ts`, `evaluate.ts`, `index.ts` (чистое, без Node/DSH/I/O/часов; `check:core`).
 - **Клиент (`src/client/`)**: `index.ts`, `remote.ts`, `store.ts`, `model.ts`, `locales.ts`, `approval-select.ts`, `actions.ts`, `ui/{ApprovalCard,HeaderChip,SessionPanel,SettingsPage,common}.tsx`, `ui/styles.ts`.
 - **Locale-метаданные**: `locale/en.json`, `locale/ru.json`.
 - **Скрипты**: `build.mjs`, `clean.mjs`, `check-zero-deps.mjs`, `check-banned-apis.mjs`, `check-core-autonomy.mjs`, `check-locale.mjs`, `check-client-bundle.mjs`, `verify-dsh.mjs`, `ui-harness.mjs`.
 - **Тесты**: `test/*.test.mjs` (юнит, контрактные, hardening, фаззинг, тесты гейтов) и `test/fixtures/{stage2-driver,ui-driver}.mjs` (тестовые драйверы DSH, не часть `src/`).
-- **Документация**: `docs/{SECURITY,COMPATIBILITY,AUDIT,SBOM,GLOSSARY,SPIKE}.md`, `docs/sbom.cdx.json`, `docs/adr/0001`–`0007`. Локальные рабочие документы `docs/SPEC.md` и `docs/PROGRESS.md` намеренно не коммитятся.
+- **Документация**: `docs/{SECURITY,COMPATIBILITY,AUDIT,SBOM,GLOSSARY,SPIKE}.md`, `docs/sbom.cdx.json`, `docs/adr/0001`–`0008`. Локальные рабочие документы `docs/SPEC.md` и `docs/PROGRESS.md` намеренно не коммитятся.
 
 ### 5. Команды проверки
 
