@@ -26,62 +26,75 @@ The effective permission is the intersection of tenant policy and session rights
 
 ## Installing into a personal DSH
 
-Requirements: DSH `0.2.2-rc.1`–`0.3.x` (verified on local `0.3.0-rc.4`), Node.js 24+ for building. DSH packages are not installed into this project; they are peer dependencies provided by the DSH shell.
+Requirements: DSH `0.2.2-rc.1`-`0.3.x` (verified locally on `0.3.0-rc.5`), Node.js 24+ for building. DSH packages are not installed into this project; they are peer dependencies provided by the DSH shell.
 
-1. Build the plugin from the checkout:
+The package is a **bundle** (`dsh.bundle.patch: "./cordis.patch.yml"`), so DSH activates it automatically on install - no manual `cordis.patch.yml` edit is required.
 
-   ```sh
-   npm ci
-   npm run build
-   ```
+### Primary path: Plugins UI → Custom address
 
-   There are no runtime dependencies; `devDependencies` (`typescript`, `esbuild`, `@types/*`) are build/test-only. The build produces `lib/index.js` (host) and `lib/client.js` (browser bundle).
+1. Open DSH Web UI: **Plugins → Add plugin → Install third-party plugin → Custom address**.
+2. Enter one of:
+   - `dsh-access-grants` or `dsh-access-grants@0.1.0` - after publishing the package to the npm registry (recommended channel; see [`docs/PUBLISHING.md`](docs/PUBLISHING.md));
+   - a GitHub Release `.tgz` URL or local path (alternative; create the file with `npm pack`).
+3. DSH installs the package, adds `dsh-access-grants` to `dsh.profile.bundles`, and inserts the `access-grants` row from `cordis.patch.yml` automatically (the dialog may offer **Enable now** after installation). No manual profile edit is required; the field also accepts a local `.tgz` path.
 
-2. Attach the package to your DSH profile (`$DSH_HOME/profiles/<name>`, default `$DSH_HOME` = `~/.dsh`, on Windows `C:\Users\<user>\.dsh`). For example, via the DSH plugin manager:
+### Manual fallback (CLI / checkout)
 
-   ```sh
-   dsh plugin --profile personal add C:/path/to/dsh-access-grants
-   ```
+```sh
+# after publication or from a ready tarball:
+dsh plugin --profile personal add dsh-access-grants@0.1.0
+dsh plugin --profile personal add ./dsh-access-grants-0.1.0.tgz
 
-   The package does not declare `dsh.bundle`, so this adds it as a profile dependency but does not activate a configuration row automatically. The profile must have a link/copy of the package in `node_modules/dsh-access-grants` and a matching entry in `package.json` (`"dsh-access-grants": "file:..."` or `link:...`), as `dsh plugin` does. For a manual setup, copy or symlink the directory into `profiles/<name>/node_modules/dsh-access-grants`.
+# or from a checkout (build first; it is a bundle, so activation is automatic):
+npm ci
+npm run build
+dsh plugin --profile personal add C:/path/to/dsh-access-grants
+```
 
-3. Add the plugin row to `$DSH_HOME/profiles/<name>/cordis.patch.yml` and create a policy file outside workspaces (for example `~/.dsh/policies/acme.json`):
+Verify the composition and start DSH:
 
-   ```yaml
-   - insert:
-       - id: access-grants
-         name: dsh-access-grants
-         config:
-           tenantId: acme
-           policyPath: C:/Users/me/.dsh/policies/acme.json
-           dataDir: C:/Users/me/.dsh/permission-grants/acme
-           locale: en
-           autoReloadPolicy: true
-           policyReloadIntervalMs: 2000
-           allowPolicyEdit: true
-           workspaceRoots:
-             - C:/Users/me/projects
-           askGraceMs: 500
-           expirySweepIntervalMs: 60000
-   ```
+```sh
+dsh --profile personal --dump-config   # should show the access-grants / dsh-access-grants row
+dsh --profile personal
+```
 
-   `policyPath` must be absolute and outside workspace roots; `dataDir` defaults to `<DSH_HOME>/permission-grants/<tenantId>`. If the policy file is missing or invalid, the plugin still loads but fails closed: all tool calls are denied and the error is shown in Settings/audit — paste a valid policy and save it (or reload the file).
+### First launch and defaults
 
-4. Verify the composition and start DSH:
+Configuration is optional: `tenantId` defaults to `personal`, `policyPath` to `<DSH_HOME>/access-grants/policy.json`, `dataDir` to `<DSH_HOME>/permission-grants/<tenantId>` (`$DSH_HOME` defaults to `~/.dsh`, on Windows `C:\Users\<user>\.dsh`).
 
-   ```sh
-   dsh --profile personal --dump-config
-   dsh --profile personal
-   ```
+At startup, when policy editing is enabled (`allowPolicyEdit: true`, the default), the plugin safely creates the policy parent directory outside workspaces (with symlink/permission checks), but **does not create a policy file and enables no hidden `allow` rules**. Until the first policy is saved, the plugin fails closed: every tool call is denied with `POLICY_UNAVAILABLE`, and the error is visible in Settings and audit. If DSH is launched from an ancestor of `DSH_HOME` (for example the user home directory), default paths lie inside the process workspace and plugin activation is rejected fail closed - launch DSH from a project directory outside `DSH_HOME` or configure the paths explicitly. To get started:
 
-   Settings → Access grants shows the policy editor, and the session header shows “Access: 0”. DSH's built-in Workspace Write switch remains a separate control.
+1. Open **Settings → Access grants**.
+2. Paste a valid JSON policy with `"tenantId": "personal"` (see the example below) and click Save. The file is atomically written to `<DSH_HOME>/access-grants/policy.json`.
+3. The session header shows "Access: 0". DSH's built-in Workspace Write switch remains a separate control.
+
+To override paths/tenant or other parameters, override the `access-grants` row in `$DSH_HOME/profiles/<name>/cordis.patch.yml` (a later layer replaces the row `config` entirely, so restate every key you need):
+
+```yaml
+- id: access-grants
+  name: dsh-access-grants
+  config:
+    tenantId: acme
+    policyPath: C:/Users/me/.dsh/policies/acme.json
+    dataDir: C:/Users/me/.dsh/permission-grants/acme
+    locale: en
+    autoReloadPolicy: true
+    policyReloadIntervalMs: 2000
+    allowPolicyEdit: true
+    workspaceRoots:
+      - C:/Users/me/projects
+    askGraceMs: 500
+    expirySweepIntervalMs: 60000
+```
+
+`policyPath` and `dataDir` must be absolute paths outside workspaces; default paths are checked against workspaces as well (fail closed).
 
 ## Plugin configuration
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `tenantId` | string, required | — | Tenant id; must match `tenantId` in the policy |
-| `policyPath` | absolute string, required | — | JSON policy path outside workspaces; saves only to this path |
+| `tenantId` | string | `"personal"` | Tenant id; must match `tenantId` in the policy |
+| `policyPath` | absolute string | `<DSH_HOME>/access-grants/policy.json` | JSON policy path outside workspaces; saves only to this path |
 | `dataDir` | absolute string | `<DSH_HOME>/permission-grants/<tenantId>` | State and audit directory; must not be inside a workspace |
 | `locale` | `"en"` \| `"ru"` | `"en"` | Language of host approval labels, metadata and host errors |
 | `autoReloadPolicy` | boolean | `true` | Poll the policy file and reload changes |
@@ -167,33 +180,38 @@ Key semantics (details in `docs/adr/0002`–`0004`):
 7. **Headless**: without Web UI, `allow` rules and pre-issued admin grants work; interactive `ask` without a grant is denied (bounded by `askGraceMs`).
 8. **Security**: non-owners cannot call management Remote methods; the agent cannot change policy/grants; writes outside the configured policy path are rejected.
 9. **EN/RU**: switching DSH language updates chip, panel, Settings, editor and approval card; machine codes remain English.
-10. **Compatibility**: the smoke scenario passes on `0.3.0-rc.4`; `0.2.2-rc.1` status is in [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
+10. **Compatibility**: the smoke scenario and bundle install pass on `0.3.0-rc.5`; `0.2.2-rc.1` status is in [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
 
 ## Storage, audit and security
 
 - State: `<dataDir>/state.json` — strict versioned JSON with grants and session settings; atomic temp file + `fsync` + `rename`, mode `0600` (file) and `0700` (directory) where POSIX modes are supported; corrupt/foreign/oversized files put the store into fail-closed state.
 - Audit: `<dataDir>/audit.jsonl` — append-only JSONL of decisions, approvals, grant issue/use/revoke/expiry, policy load/errors, settings and storage errors; secret-looking keys are recursively redacted (`[REDACTED]`) and long strings are bounded. An audit write failure turns `allow` into `deny`; see [`docs/AUDIT.md`](docs/AUDIT.md).
-- Policy/state files are forbidden inside workspaces (lexical and realpath checks, symlink protection); host file reads do not follow symlinks (`O_NOFOLLOW` where supported).
+- Policy/state files are forbidden inside workspaces (lexical and realpath checks, symlink protection); host file reads do not follow symlinks (`O_NOFOLLOW` where supported). Default paths (`<DSH_HOME>/access-grants/policy.json`, `<DSH_HOME>/permission-grants/<tenantId>`) are checked the same way; the policy parent directory is created at startup (when `allowPolicyEdit` is enabled, the default) with symlink/permission checks, but no policy file is created automatically.
 - Tool-call paths: path-bearing capabilities are evaluated both lexically and by real path, and `guard` resolves them again; opaque pathless tools (`bash`, web tools), the residual TOCTOU window between `guard` and execution, and lexical `..` normalization before link resolution are documented in [`docs/SECURITY.md`](docs/SECURITY.md).
 - Policies are never executed: only `JSON.parse` and a strict schema. `src/` forbids network, `fetch`, WebSocket, telemetry, `child_process`, `eval`, `new Function`, dynamic `import()`/`require()` and native modules; enforced by `check:banned-apis`, `check:zero-deps`, `check:client-bundle`.
 - Boundaries and known limitations are documented honestly in [`docs/SECURITY.md`](docs/SECURITY.md): `tools/pre-execute`/`guard` checking has a TOCTOU window, `shell`/`run_code` are opaque, the plugin is not an OS sandbox and does not restrict network, `session` grants live until revoked/exhausted/cleaned up (DSH has no distinct session-end event), and the DOM Settings transition bridge depends on DSH markup and degrades silently.
 
 ## Version compatibility
 
-- **DSH `0.3.0-rc.4`**: local e2e (`npm run verify:dsh`, real composition; `npm run ui:harness` + browser scenarios, including the Stage 4 rerun after the compat adapters) — verified.
+- **DSH `0.3.0-rc.5`**: local e2e (`npm run verify:dsh`, real composition, 23/23; `npm run verify:install`, tarball bundle install into an isolated profile with default config, 10/10; Web UI header chip/Settings on the installed bundle) - verified.
+- **DSH `0.3.0-rc.4`**: verified previously (Stages 3/4, including `npm run ui:harness` and browser scenarios).
 - **DSH `0.2.2-rc.1`**: packages were not downloaded or installed; compatibility verified by reading tag `dsh-v0.2.2-rc.1` sources and by contract tests for `src/compat/` covering both versions; real e2e on `0.2.2-rc.1` was not run. Matrix and limitations: [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
 
 ## Development and checks
 
 ```sh
-npm run check              # typecheck + test + build + zero-deps + banned-apis + core + locale + client-bundle
-npm run verify:dsh         # real DSH 0.3.0-rc.4 composition check: main+resume, bad-policy, workspace-policy, path-resolution (build first; DSH_CLI overrides path)
-npm run ui:harness         # isolated DSH 0.3.0-rc.4 Web UI profile with ui-driver for manual/browser e2e
+npm run check              # typecheck + build + test + zero-deps + banned-apis + core + locale + client-bundle + check:pack
+npm run verify:dsh         # real DSH 0.3.0-rc.5 composition check: main+resume, bad-policy, workspace-policy, path-resolution (build first; DSH_CLI overrides path)
+npm run verify:install     # npm pack -> dsh plugin add tgz into an isolated DSH 0.3.0-rc.5 profile with default config
+npm run ui:harness         # isolated DSH 0.3.0-rc.5 Web UI profile with ui-driver for manual/browser e2e
 npm run typecheck          # TypeScript only
 npm test                   # node --test test/*.test.mjs
 npm run build              # tsc declarations + esbuild host/client
+npm run check:pack         # verify tarball (cordis.patch.yml, lib, locale, docs; no src/test/scripts)
 npm run clean              # remove lib/
 ```
+
+Publishing to npm / GitHub Release and installing via Custom address are described in [`docs/PUBLISHING.md`](docs/PUBLISHING.md).
 
 `npm run ui:harness` writes `current.json` with the Web UI URL (`?token=...`), policy/data/workspace paths and driver paths (`controller-create`, `append-turn`, `call`, `remote`).
 
@@ -202,7 +220,8 @@ Security review materials:
 - [`docs/SECURITY.md`](docs/SECURITY.md) — threat model, boundaries, what the plugin does not protect;
 - [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) — DSH version matrix and limitations;
 - [`docs/AUDIT.md`](docs/AUDIT.md) — audit log format and codes;
-- [`docs/SBOM.md`](docs/SBOM.md) and [`docs/sbom.cdx.json`](docs/sbom.cdx.json) — file/dependency inventory and SBOM with no third-party runtime packages;
+- [`docs/SBOM.md`](docs/SBOM.md) and [`docs/sbom.cdx.json`](docs/sbom.cdx.json) - file/dependency inventory and SBOM with no third-party runtime packages;
+- [`docs/PUBLISHING.md`](docs/PUBLISHING.md) - npm publishing, GitHub Release `.tgz`, and one-click Plugins UI install;
 - [`AGENTS.md`](AGENTS.md) — agent rules and commands; [`docs/adr/`](docs/adr/) — architecture decisions; [`docs/GLOSSARY.md`](docs/GLOSSARY.md) — domain glossary; [`docs/SPIKE.md`](docs/SPIKE.md) — verified DSH contracts.
 
 License: MIT (see `package.json`).

@@ -25,9 +25,9 @@
   - `./client` → `{ types: "./lib/types/client/index.d.ts", default: "./lib/client.js" }` (browser bundle);
   - `./package.json`, `./locale/*.json` → статические файлы; `locale/en.json` и `locale/ru.json` содержат только `meta.title`/`meta.description` для inventory DSH (runtime-словари UI регистрируются через `ctx.locale.register`).
 - `dsh.manifestVersion: 1`, `dsh.client`: `{ platform: "web", inject: [...] }`. `inject` — **информационный** список пакетов-соседей для порядка/композиции клиентских записей (не Cordis DI); реальные зависимости объявляются в коде `export const inject` клиента. `immediately` не задаётся (обычный feature-плагин, не инфраструктурный row).
-- `dsh.bundle.patch` не задаётся: на Этапе 0 плагин подключается в тестовый профиль через `cordis.patch.yml`/`--patch` (`insert` с `id` и bare package name `dsh-access-grants`, чтобы `client-modules` привязал browser-half). Для будущей публикации bundle-патч можно добавить отдельно.
+- `dsh.bundle.patch` изначально не задавался: на Этапе 0 плагин подключался в тестовый профиль через `cordis.patch.yml`/`--patch` (`insert` с `id` и bare package name `dsh-access-grants`, чтобы `client-modules` привязал browser-half). В задаче установки «в 1 клик» bundle-патч добавлен: `dsh.bundle.patch: "./cordis.patch.yml"`, см. `docs/adr/0009-bundle-packaging-and-defaults.md`.
 - `peerDependencies`: `@deepseek-ai/cordis`, `@deepseek-ai/dsh-typert-protocol`, `react` (широкие диапазоны, покрывающие обе целевые версии). Секция `dependencies` отсутствует. На Этапе 2 добавлен peer `@deepseek-ai/schemastery` для Schemastery-схемы `Config` (решение зафиксировано в `docs/adr/0005-host-runtime-and-storage.md`).
-- `files`: `lib`, `locale`, `docs/adr`, `README.md`. `lib/` — артефакт сборки, в git не коммитится (`.gitignore`), создаётся `npm run build` и требуется для `verify:dsh`.
+- `files`: `lib`, `locale`, `cordis.patch.yml`, `docs/adr` и выбранная документация/README (актуальный состав и `prepack` — в `docs/adr/0009-bundle-packaging-and-defaults.md`). `lib/` — артефакт сборки, в git не коммитится (`.gitignore`), создаётся `npm run build` и требуется для `verify:dsh`.
 
 ### 2. Форма host- и client-плагина
 
