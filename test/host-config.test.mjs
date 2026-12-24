@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { resolveHostConfig } from '../src/host/config.ts';
+import { DEFAULT_TENANT_ID, resolveHostConfig } from '../src/host/config.ts';
+import { isPathInsideAnyRoot } from '../src/host/policy-manager.ts';
 
 const root = path.resolve('C:/dsh-access-grants');
 
@@ -13,7 +14,7 @@ function baseInput(overrides = {}) {
   };
 }
 
-test('resolveHostConfig validates required fields and fills safe defaults', () => {
+test('resolveHostConfig validates explicit fields and fills safe defaults', () => {
   const config = resolveHostConfig(baseInput(), {
     cwd: root,
     dshHome: path.join(root, '.dsh-home'),
@@ -30,14 +31,37 @@ test('resolveHostConfig validates required fields and fills safe defaults', () =
   assert.equal(config.expirySweepIntervalMs, 60000);
 });
 
-test('resolveHostConfig rejects missing or invalid tenantId', () => {
-  assert.throws(() => resolveHostConfig({ policyPath: baseInput().policyPath }), /tenantId/);
-  assert.throws(() => resolveHostConfig(baseInput({ tenantId: '' })), /tenantId/);
-  assert.throws(() => resolveHostConfig(baseInput({ tenantId: '../bad' })), /tenantId/);
+test('resolveHostConfig defaults tenantId, policyPath and dataDir under DSH_HOME', () => {
+  const dshHome = path.join(root, 'personal-dsh');
+  const config = resolveHostConfig({}, { cwd: root, dshHome });
+  assert.equal(DEFAULT_TENANT_ID, 'personal');
+  assert.equal(config.tenantId, 'personal');
+  assert.equal(config.policyPath, path.join(dshHome, 'access-grants', 'policy.json'));
+  assert.equal(config.dataDir, path.join(dshHome, 'permission-grants', 'personal'));
 });
 
-test('resolveHostConfig requires absolute policy and data paths', () => {
+test('resolveHostConfig default paths stay outside the workspace', () => {
+  const workspace = path.join(root, 'workspace');
+  const dshHome = path.join(root, '.dsh-home');
+  const config = resolveHostConfig({}, { cwd: workspace, dshHome });
+  assert.equal(isPathInsideAnyRoot(config.policyPath, [workspace]), false);
+  assert.equal(isPathInsideAnyRoot(config.dataDir, [workspace]), false);
+  assert.equal(isPathInsideAnyRoot(config.policyPath, [config.dataDir]), false);
+});
+
+test('resolveHostConfig rejects invalid tenantId while allowing omission', () => {
+  assert.throws(() => resolveHostConfig(baseInput({ tenantId: '' })), /tenantId/);
+  assert.throws(() => resolveHostConfig(baseInput({ tenantId: '../bad' })), /tenantId/);
+  assert.throws(() => resolveHostConfig(baseInput({ tenantId: 42 })), /tenantId/);
+  const withoutTenant = resolveHostConfig({ policyPath: baseInput().policyPath }, { cwd: root, dshHome: path.join(root, '.dsh') });
+  assert.equal(withoutTenant.tenantId, 'personal');
+});
+
+test('resolveHostConfig requires absolute policy and data paths when provided', () => {
+  assert.throws(() => resolveHostConfig(baseInput({ policyPath: '' })), /policyPath/);
+  assert.throws(() => resolveHostConfig(baseInput({ policyPath: 42 })), /policyPath/);
   assert.throws(() => resolveHostConfig(baseInput({ policyPath: 'relative/policy.json' })), /policyPath/);
+  assert.throws(() => resolveHostConfig(baseInput({ policyPath: `${baseInput().policyPath}\0bad` })), /policyPath/);
   assert.throws(() => resolveHostConfig(baseInput({ dataDir: 'relative/data' })), /dataDir/);
   assert.throws(() => resolveHostConfig(baseInput({ workspaceRoots: ['relative'] })), /workspaceRoots/);
 });
@@ -58,6 +82,30 @@ test('resolveHostConfig resolves a relative DSH_HOME against the environment cwd
     dshHome: '.custom-dsh',
   });
   assert.equal(config.dataDir, path.join(root, '.custom-dsh', 'permission-grants', 'acme'));
+  const defaults = resolveHostConfig({}, { cwd: root, dshHome: '.custom-dsh' });
+  assert.equal(defaults.policyPath, path.join(root, '.custom-dsh', 'access-grants', 'policy.json'));
+  assert.equal(defaults.dataDir, path.join(root, '.custom-dsh', 'permission-grants', 'personal'));
+});
+
+test('resolveHostConfig keeps explicit tenantId and policyPath overrides with defaults', () => {
+  const workspace = path.join(root, 'workspace');
+  const config = resolveHostConfig({
+    tenantId: 'acme',
+    policyPath: path.join(root, 'custom-policy.json'),
+    workspaceRoots: [workspace],
+  }, { cwd: root, dshHome: path.join(root, '.dsh') });
+  assert.equal(config.tenantId, 'acme');
+  assert.equal(config.policyPath, path.join(root, 'custom-policy.json'));
+  assert.equal(config.dataDir, path.join(root, '.dsh', 'permission-grants', 'acme'));
+  assert.deepEqual(config.workspaceRoots, [workspace]);
+});
+
+test('resolveHostConfig resolves policyPath default when only tenantId is overridden', () => {
+  const dshHome = path.join(root, '.dsh');
+  const config = resolveHostConfig({ tenantId: 'acme' }, { cwd: root, dshHome });
+  assert.equal(config.tenantId, 'acme');
+  assert.equal(config.policyPath, path.join(dshHome, 'access-grants', 'policy.json'));
+  assert.equal(config.dataDir, path.join(dshHome, 'permission-grants', 'acme'));
 });
 
 test('resolveHostConfig normalizes workspace roots and accepts explicit options', () => {

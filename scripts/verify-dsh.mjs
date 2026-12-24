@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Stage 2 real-composition check against the locally installed DSH 0.3.0-rc.4.
+ * Stage 2 real-composition check against the locally installed DSH 0.3.0-rc.5.
  *
  * Runs isolated DSH web processes with a temporary profile that loads this
  * package plus a test driver. Scenarios cover the full host contour: allow/

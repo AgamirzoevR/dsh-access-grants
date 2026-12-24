@@ -14,7 +14,7 @@
 ### 1. Конфиг плагина
 
 - `Config` — Schemastery-схема (`src/host/schema.ts`), peer `@deepseek-ai/schemastery`.
-- `resolveHostConfig` (`src/host/config.ts`) строго проверяет: обязательные `tenantId` и абсолютный `policyPath`; опциональные абсолютный `dataDir`, `locale: "en" | "ru"` (по умолчанию `en`), `autoReloadPolicy` (`true`), `policyReloadIntervalMs` (2000), `allowPolicyEdit` (`true`), `workspaceRoots` (`[]`), `askGraceMs` (500), `expirySweepIntervalMs` (60000); неизвестные поля запрещены. Ошибка конфига прерывает загрузку плагина.
+- `resolveHostConfig` (`src/host/config.ts`) строго проверяет: `tenantId` (изначально обязательный; с ADR 0009 по умолчанию `"personal"`) и абсолютный `policyPath` (с ADR 0009 по умолчанию `<DSH_HOME>/access-grants/policy.json`); опциональные абсолютный `dataDir`, `locale: "en" | "ru"` (по умолчанию `en`), `autoReloadPolicy` (`true`), `policyReloadIntervalMs` (2000), `allowPolicyEdit` (`true`), `workspaceRoots` (`[]`), `askGraceMs` (500), `expirySweepIntervalMs` (60000); неизвестные поля запрещены, явные невалидные значения по-прежнему отклоняются. Ошибка конфига прерывает загрузку плагина. Актуальные дефолты и подготовка родителя политики — `docs/adr/0009-bundle-packaging-and-defaults.md`.
 - `dataDir` по умолчанию — `<DSH_HOME>/permission-grants/<tenantId>`.
 
 ### 2. Политика тенанта (`src/host/policy-manager.ts`)

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Stage 3 manual browser-e2e harness for local DSH 0.3.0-rc.4.
+ * Stage 3 manual browser-e2e harness for local DSH 0.3.0-rc.5.
  *
  * Prepares an isolated DSH_HOME/profile with this package and test/fixtures/
  * ui-driver.mjs, starts the real DSH web server, and writes current.json with

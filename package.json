@@ -1,6 +1,6 @@
 {
   "name": "dsh-access-grants",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Fine-grained, verifiable tool access grants for DeepSeek Harness (DSH) sessions.",
   "license": "MIT",
   "type": "module",
@@ -24,6 +24,9 @@
   },
   "dsh": {
     "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "inject": [
@@ -37,6 +40,7 @@
   "files": [
     "lib",
     "locale",
+    "cordis.patch.yml",
     "docs/adr",
     "docs/GLOSSARY.md",
     "docs/SPIKE.md",
@@ -45,6 +49,7 @@
     "docs/AUDIT.md",
     "docs/SBOM.md",
     "docs/sbom.cdx.json",
+    "docs/PUBLISHING.md",
     "README.md",
     "README.en.md"
   ],
@@ -65,8 +70,11 @@
     "check:core": "node scripts/check-core-autonomy.mjs",
     "check:locale": "node scripts/check-locale.mjs",
     "check:client-bundle": "node scripts/check-client-bundle.mjs",
-    "check": "npm run typecheck && npm run test && npm run build && npm run check:zero-deps && npm run check:banned-apis && npm run check:core && npm run check:locale && npm run check:client-bundle",
+    "check:pack": "node scripts/check-pack.mjs",
+    "prepack": "npm run build",
+    "check": "npm run typecheck && npm run build && npm run test && npm run check:zero-deps && npm run check:banned-apis && npm run check:core && npm run check:locale && npm run check:client-bundle && npm run check:pack",
     "verify:dsh": "node scripts/verify-dsh.mjs",
+    "verify:install": "node scripts/verify-install.mjs",
     "ui:harness": "node scripts/ui-harness.mjs"
   },
   "devDependencies": {

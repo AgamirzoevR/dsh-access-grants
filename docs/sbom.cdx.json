@@ -14,9 +14,9 @@
     ],
     "component": {
       "type": "application",
-      "bom-ref": "pkg:npm/dsh-access-grants@0.0.0",
+      "bom-ref": "pkg:npm/dsh-access-grants@0.1.0",
       "name": "dsh-access-grants",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "description": "Fine-grained, verifiable tool access grants for DeepSeek Harness (DSH) sessions.",
       "licenses": [
         {
@@ -129,7 +129,7 @@
   ],
   "dependencies": [
     {
-      "ref": "pkg:npm/dsh-access-grants@0.0.0",
+      "ref": "pkg:npm/dsh-access-grants@0.1.0",
       "dependsOn": []
     }
   ]

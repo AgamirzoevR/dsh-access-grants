@@ -26,62 +26,75 @@
 
 ## Установка в личный DSH
 
-Требования: DSH `0.2.2-rc.1` — `0.3.x` (проверено на локальной `0.3.0-rc.4`), Node.js 24+ для сборки. Пакеты DSH не устанавливаются в проект — используются peer-зависимости оболочки DSH.
+Требования: DSH `0.2.2-rc.1` — `0.3.x` (локально проверено на `0.3.0-rc.5`), Node.js 24+ для сборки. Пакеты DSH не устанавливаются в проект — используются peer-зависимости оболочки DSH.
 
-1. Соберите плагин из checkout:
+Пакет является **bundle** (`dsh.bundle.patch: "./cordis.patch.yml"`), поэтому DSH активирует его автоматически при установке — ручная правка `cordis.patch.yml` не нужна.
 
-   ```sh
-   npm ci
-   npm run build
-   ```
+### Основной способ: Plugins UI → «Пользовательский адрес»
 
-   Runtime-зависимостей нет; `devDependencies` (`typescript`, `esbuild`, `@types/*`) нужны только для сборки и тестов. После сборки появляется `lib/index.js` (host) и `lib/client.js` (browser bundle).
+1. Откройте DSH Web UI: **Plugins → «Добавить плагин» → «Установить сторонний плагин» → «Пользовательский адрес»**.
+2. Укажите одно из:
+   - `dsh-access-grants` или `dsh-access-grants@0.1.0` — после публикации пакета в npm-реестре (рекомендуемый канал; см. [`docs/PUBLISHING.md`](docs/PUBLISHING.md));
+   - URL или локальный путь к готовому `.tgz` из GitHub Release (альтернатива; файл создаётся `npm pack`).
+3. DSH установит пакет, добавит `dsh-access-grants` в `dsh.profile.bundles` и сам вставит строку `access-grants` из `cordis.patch.yml` (после установки диалог может предложить нажать «Включить сейчас»). Ручная правка профиля не требуется; поле также принимает локальный путь к `.tgz`.
 
-2. Подключите пакет к своему профилю DSH (каталог `$DSH_HOME/profiles/<name>`, по умолчанию `$DSH_HOME` = `~/.dsh`, в Windows `C:\Users\<user>\.dsh`). Например, через менеджер плагинов DSH:
+### Ручной fallback (CLI / checkout)
 
-   ```sh
-   dsh plugin --profile personal add C:/path/to/dsh-access-grants
-   ```
+```sh
+# после публикации или из готового tarball:
+dsh plugin --profile personal add dsh-access-grants@0.1.0
+dsh plugin --profile personal add ./dsh-access-grants-0.1.0.tgz
 
-   Пакет не объявляет `dsh.bundle`, поэтому команда добавляет его как зависимость профиля, но не активирует строку конфигурации автоматически. В профиле должна быть ссылка/копия пакета в `node_modules/dsh-access-grants` и запись в `package.json` (`"dsh-access-grants": "file:..."` или `link:...`), как это делает `dsh plugin`. Если вы подключаете пакет вручную, скопируйте или слинкуйте каталог в `profiles/<name>/node_modules/dsh-access-grants`.
+# или из checkout (сначала сборка; пакет — bundle, активация автоматическая):
+npm ci
+npm run build
+dsh plugin --profile personal add C:/path/to/dsh-access-grants
+```
 
-3. Добавьте строку плагина в `$DSH_HOME/profiles/<name>/cordis.patch.yml` и создайте файл политики вне рабочих областей (например, `~/.dsh/policies/acme.json`):
+Проверить композицию и запустить DSH:
 
-   ```yaml
-   - insert:
-       - id: access-grants
-         name: dsh-access-grants
-         config:
-           tenantId: acme
-           policyPath: C:/Users/me/.dsh/policies/acme.json
-           dataDir: C:/Users/me/.dsh/permission-grants/acme
-           locale: ru
-           autoReloadPolicy: true
-           policyReloadIntervalMs: 2000
-           allowPolicyEdit: true
-           workspaceRoots:
-             - C:/Users/me/projects
-           askGraceMs: 500
-           expirySweepIntervalMs: 60000
-   ```
+```sh
+dsh --profile personal --dump-config   # должна быть строка access-grants / dsh-access-grants
+dsh --profile personal
+```
 
-   `policyPath` должен быть абсолютным путём вне рабочих каталогов; `dataDir` по умолчанию — `<DSH_HOME>/permission-grants/<tenantId>`. Если файл политики ещё не создан или некорректен, плагин загружается в режиме fail closed: все вызовы инструментов отклоняются, а ошибка видна в Settings/аудите — вставьте корректную политику и сохраните её (или перезагрузите файл).
+### Первый запуск и значения по умолчанию
 
-4. Проверьте композицию и запустите DSH:
+Конфигурация не обязательна: `tenantId` по умолчанию `personal`, `policyPath` — `<DSH_HOME>/access-grants/policy.json`, `dataDir` — `<DSH_HOME>/permission-grants/<tenantId>` (`$DSH_HOME` по умолчанию `~/.dsh`, в Windows `C:\Users\<user>\.dsh`).
 
-   ```sh
-   dsh --profile personal --dump-config
-   dsh --profile personal
-   ```
+При старте плагин (если включено редактирование политики, `allowPolicyEdit: true` по умолчанию) безопасно создаёт родительский каталог политики вне workspace (с проверкой symlink/прав), но **не создаёт файл политики и не включает скрытых `allow`-правил**. До первого сохранения политики плагин работает fail closed: все вызовы инструментов отклоняются с `POLICY_UNAVAILABLE`, ошибка видна в Settings и аудите. Если DSH запущен из каталога-предка `DSH_HOME` (например, из домашнего каталога), дефолтные пути попадают в process workspace и плагин отказывается активироваться fail closed — запускайте DSH из рабочего проекта вне `DSH_HOME` или задайте пути явно. Чтобы начать работу:
 
-   В Settings → «Права доступа» (Settings → Access grants) должен появиться редактор политики; в шапке сессии — кнопка «Права: 0». Штатный переключатель «Запись в рабочей области» остаётся отдельным элементом.
+1. Откройте **Settings → «Права доступа»** (Settings → Access grants).
+2. Вставьте корректную JSON-политику с `"tenantId": "personal"` (пример ниже) и нажмите «Сохранить». Файл будет атомарно записан в `<DSH_HOME>/access-grants/policy.json`.
+3. В шапке сессии появится кнопка «Права: 0». Штатный переключатель «Запись в рабочей области» остаётся отдельным элементом.
+
+Чтобы переопределить пути/tenant или остальные параметры, переопределите строку `access-grants` в `$DSH_HOME/profiles/<name>/cordis.patch.yml` (поздний слой заменяет `config` строки целиком, поэтому перечислите все нужные ключи):
+
+```yaml
+- id: access-grants
+  name: dsh-access-grants
+  config:
+    tenantId: acme
+    policyPath: C:/Users/me/.dsh/policies/acme.json
+    dataDir: C:/Users/me/.dsh/permission-grants/acme
+    locale: ru
+    autoReloadPolicy: true
+    policyReloadIntervalMs: 2000
+    allowPolicyEdit: true
+    workspaceRoots:
+      - C:/Users/me/projects
+    askGraceMs: 500
+    expirySweepIntervalMs: 60000
+```
+
+`policyPath` и `dataDir` должны быть абсолютными путями вне рабочих каталогов; дефолтные пути также проверяются на попадание в workspace (fail closed).
 
 ## Конфигурация плагина
 
 | Поле | Тип | По умолчанию | Описание |
 |---|---|---|---|
-| `tenantId` | string, обязательно | — | Идентификатор тенанта; должен совпадать с `tenantId` в политике |
-| `policyPath` | string, абсолютный, обязательно | — | Путь к JSON-политике вне workspace; запись только в этот путь |
+| `tenantId` | string | `"personal"` | Идентификатор тенанта; должен совпадать с `tenantId` в политике |
+| `policyPath` | string, абсолютный | `<DSH_HOME>/access-grants/policy.json` | Путь к JSON-политике вне workspace; запись только в этот путь |
 | `dataDir` | string, абсолютный | `<DSH_HOME>/permission-grants/<tenantId>` | Каталог состояния и аудита; не должен находиться внутри workspace |
 | `locale` | `"en"` \| `"ru"` | `"en"` | Язык серверных approval-подписей, метаданных и ошибок хоста |
 | `autoReloadPolicy` | boolean | `true` | Опрашивать файл политики и перезагружать его |
@@ -167,33 +180,38 @@
 7. **Headless**: без Web UI работают `allow`-правила и предвыданные администратором гранты; интерактивный `ask` без гранта отклоняется (с `askGraceMs` — не дольше заданной задержки).
 8. **Безопасность**: не-owner не имеет доступа к управляющим Remote-методам; агент не может менять политику/гранты; запись политики вне настроенного пути отклоняется.
 9. **EN/RU**: смена языка DSH обновляет chip, панель, Settings, редактор и карточку подтверждения; машинные коды остаются английскими.
-10. **Совместимость**: smoke-сценарий проходит на `0.3.0-rc.4`; статус `0.2.2-rc.1` — в [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
+10. **Совместимость**: smoke-сценарий и установка bundle проходят на `0.3.0-rc.5`; статус `0.2.2-rc.1` — в [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
 
 ## Хранилище, аудит и безопасность
 
 - Состояние: `<dataDir>/state.json` — строгий версионированный JSON с грантами и настройками сессий; атомарная запись через временный файл + `fsync` + `rename`, права `0600` (файл) и `0700` (каталог) там, где ОС поддерживает POSIX-права; повреждённый/чужой/слишком большой файл переводит хранилище в fail closed.
 - Аудит: `<dataDir>/audit.jsonl` — append-only JSONL с решениями, подтверждениями, выдачей/использованием/отзывом/истечением грантов, загрузкой/ошибками политики, настройками и ошибками хранилища; секретные ключи рекурсивно редактируются (`[REDACTED]`), длинные строки ограничиваются. Ошибка записи аудита превращает `allow` в `deny`; подробности — [`docs/AUDIT.md`](docs/AUDIT.md).
-- Файлы политики/состояния запрещены внутри рабочей области (лексическая и realpath-проверка, symlink-защита); чтение host-файлов не следует по символическим ссылкам (`O_NOFOLLOW`, где поддерживается).
+- Файлы политики/состояния запрещены внутри рабочей области (лексическая и realpath-проверка, symlink-защита); чтение host-файлов не следует по символическим ссылкам (`O_NOFOLLOW`, где поддерживается). Дефолтные пути (`<DSH_HOME>/access-grants/policy.json`, `<DSH_HOME>/permission-grants/<tenantId>`) проверяются так же; родительский каталог политики создаётся при старте (при `allowPolicyEdit`, по умолчанию) с проверкой symlink/прав, но файл политики не создаётся автоматически.
 - Пути вызовов инструментов: capability с путями оценивается и лексически, и по реальному пути, а `guard` разрешает пути заново; непрозрачные инструменты без извлечённых путей (`bash`, web), остаточное TOCTOU-окно между `guard` и выполнением и лексическое схлопывание `..` до раскрытия ссылок описаны в [`docs/SECURITY.md`](docs/SECURITY.md).
 - Политика не исполняется: только `JSON.parse` и строгая схема. В `src/` запрещены сеть, `fetch`, WebSocket, телеметрия, `child_process`, `eval`, `new Function`, динамические `import()`/`require()` и нативные модули — это проверяют гейты `check:banned-apis`, `check:zero-deps`, `check:client-bundle`.
 - Границы защиты и известные ограничения честно перечислены в [`docs/SECURITY.md`](docs/SECURITY.md): проверка на `tools/pre-execute`/`guard` имеет TOCTOU-окно, `shell`/`run_code` непрозрачны, плагин не заменяет ОС-песочницу и не ограничивает сеть, `session`-грант живёт до отзыва/исчерпания/очистки (в DSH нет отдельного события конца сессии), DOM-мост перехода в Settings зависит от разметки DSH и мягко деградирует.
 
 ## Совместимость версий
 
-- **DSH `0.3.0-rc.4`**: локальный e2e (`npm run verify:dsh`, реальная композиция; `npm run ui:harness` + браузерные сценарии, включая повторный прогон Этапа 4 после compat-адаптеров) — проверено.
+- **DSH `0.3.0-rc.5`**: локальный e2e (`npm run verify:dsh`, реальная композиция, 23/23; `npm run verify:install`, установка tarball-bundle в изолированный профиль с дефолтным конфигом, 10/10; Web UI chip/Settings на установленном bundle) — проверено.
+- **DSH `0.3.0-rc.4`**: проверено ранее (Этапы 3/4, включая `npm run ui:harness` и браузерные сценарии).
 - **DSH `0.2.2-rc.1`**: пакеты не скачивались и не устанавливались; совместимость подтверждена чтением исходников тега `dsh-v0.2.2-rc.1` и контрактными тестами `src/compat/` для обеих версий; реальный e2e на `0.2.2-rc.1` не проводился. Матрица, детали и ограничения — [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
 
 ## Разработка и проверки
 
 ```sh
-npm run check              # typecheck + test + build + zero-deps + banned-apis + core + locale + client-bundle
-npm run verify:dsh         # реальная композиция DSH 0.3.0-rc.4: main+resume, bad-policy, workspace-policy, path-resolution (сначала npm run build; DSH_CLI переопределяет путь)
-npm run ui:harness         # изолированный профиль DSH 0.3.0-rc.4 с Web UI и ui-driver для ручного/e2e браузера
+npm run check              # typecheck + build + test + zero-deps + banned-apis + core + locale + client-bundle + check:pack
+npm run verify:dsh         # реальная композиция DSH 0.3.0-rc.5: main+resume, bad-policy, workspace-policy, path-resolution (сначала npm run build; DSH_CLI переопределяет путь)
+npm run verify:install     # npm pack → dsh plugin add tgz в изолированный профиль DSH 0.3.0-rc.5 с дефолтным конфигом
+npm run ui:harness         # изолированный профиль DSH 0.3.0-rc.5 с Web UI и ui-driver для ручного/e2e браузера
 npm run typecheck          # только TypeScript
 npm test                   # node --test test/*.test.mjs
 npm run build              # tsc declarations + esbuild host/client
+npm run check:pack         # проверить состав tarball (cordis.patch.yml, lib, locale, docs; без src/test/scripts)
 npm run clean              # удалить lib/
 ```
+
+Публикация в npm / GitHub Release и установка через «Пользовательский адрес» описаны в [`docs/PUBLISHING.md`](docs/PUBLISHING.md).
 
 `npm run ui:harness` пишет `current.json` с URL Web UI (`?token=...`), путями policy/data/workspace и путями драйвера (`controller-create`, `append-turn`, `call`, `remote`).
 
@@ -203,6 +221,7 @@ npm run clean              # удалить lib/
 - [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) — матрица версий DSH и ограничения;
 - [`docs/AUDIT.md`](docs/AUDIT.md) — формат и коды журнала аудита;
 - [`docs/SBOM.md`](docs/SBOM.md) и [`docs/sbom.cdx.json`](docs/sbom.cdx.json) — перечень файлов/зависимостей и SBOM без сторонних runtime-пакетов;
+- [`docs/PUBLISHING.md`](docs/PUBLISHING.md) — публикация в npm, GitHub Release `.tgz` и установка «в 1 клик» через Plugins UI;
 - [`AGENTS.md`](AGENTS.md) — правила и команды для агентов; [`docs/adr/`](docs/adr/) — архитектурные решения; [`docs/GLOSSARY.md`](docs/GLOSSARY.md) — доменный словарь; [`docs/SPIKE.md`](docs/SPIKE.md) — проверенные контракты DSH.
 
 Лицензия: MIT (см. `package.json`).

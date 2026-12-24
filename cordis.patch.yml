@@ -1,0 +1,8 @@
+# DSH bundle layer: insert the owner-only access-grants plugin row.
+# Defaults are resolved by the plugin Config schema/resolver:
+#   tenantId: "personal"
+#   policyPath: <DSH_HOME>/access-grants/policy.json
+#   dataDir: <DSH_HOME>/permission-grants/<tenantId>
+- insert:
+    - id: access-grants
+      name: dsh-access-grants

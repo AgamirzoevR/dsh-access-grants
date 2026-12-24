@@ -60,7 +60,11 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
   const config = resolveHostConfig(rawConfig)
   const staticWorkspaceRoots = [...config.workspaceRoots, process.cwd()]
   if (isPathInsideAnyRoot(config.dataDir, staticWorkspaceRoots)) {
-    throw new Error('access-grants: config.dataDir must not be inside a workspace')
+    throw new Error(
+      'access-grants: config.dataDir must not be inside a workspace '
+      + '(default state is under <DSH_HOME>/permission-grants/<tenantId>; launch DSH from a project directory outside DSH_HOME '
+      + 'or configure dataDir/policyPath explicitly outside workspaces)',
+    )
   }
   const logger = ctx.logger as LoggerLike | undefined
   const audit = new AuditLog({
@@ -160,6 +164,12 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
       if (event.kind === 'loaded') store.updatePolicyHash(event.hash)
     },
   })
+  if (config.allowPolicyEdit) {
+    const prepared = policy.ensureParentDirectory()
+    if (!prepared.ok) {
+      logger?.warn(`access-grants: policy parent directory not prepared (${prepared.error.code}): ${prepared.error.message}`)
+    }
+  }
   const initialPolicy = policy.loadInitial()
   if (!initialPolicy.ok) {
     logger?.warn(`access-grants: initial policy load failed (${initialPolicy.error.code}): ${initialPolicy.error.message}`)
