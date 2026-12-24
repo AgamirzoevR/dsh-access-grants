@@ -29,6 +29,8 @@ export interface ResolvedHostConfig {
   readonly tenantId: string
   readonly policyPath: string
   readonly dataDir: string
+  /** Resolved DSH home directory used for default policy/state paths. */
+  readonly dshHome: string
   readonly locale: HostLocale
   readonly autoReloadPolicy: boolean
   readonly policyReloadIntervalMs: number
@@ -192,6 +194,7 @@ export function resolveHostConfig(raw: unknown, environment: ConfigEnvironment =
     tenantId,
     policyPath,
     dataDir,
+    dshHome,
     locale,
     autoReloadPolicy,
     policyReloadIntervalMs,
@@ -200,4 +203,24 @@ export function resolveHostConfig(raw: unknown, environment: ConfigEnvironment =
     askGraceMs,
     expirySweepIntervalMs,
   }
+}
+
+function isStrictlyInsideRoot(root: string, target: string): boolean {
+  const relative = path.relative(path.resolve(root), path.resolve(target))
+  if (relative === '' || path.isAbsolute(relative)) return false
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`)
+}
+
+/**
+ * Static workspace roots for policy/state checks. `process.cwd()` is included
+ * unless it is a strict ancestor of DSH_HOME (for example DSH Desktop launched
+ * from the user's home directory): default policy/state paths live under
+ * DSH_HOME, which is harness-owned, while explicit `workspaceRoots` and live
+ * session working directories remain enforced separately.
+ */
+export function staticWorkspaceRootsFor(config: ResolvedHostConfig, cwd: string): string[] {
+  const roots = [...config.workspaceRoots]
+  const resolvedCwd = path.resolve(cwd)
+  if (!isStrictlyInsideRoot(resolvedCwd, config.dshHome)) roots.push(resolvedCwd)
+  return roots
 }

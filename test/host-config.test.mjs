@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { DEFAULT_TENANT_ID, resolveHostConfig } from '../src/host/config.ts';
+import { DEFAULT_TENANT_ID, resolveHostConfig, staticWorkspaceRootsFor } from '../src/host/config.ts';
 import { isPathInsideAnyRoot } from '../src/host/policy-manager.ts';
 
 const root = path.resolve('C:/dsh-access-grants');
@@ -36,8 +36,21 @@ test('resolveHostConfig defaults tenantId, policyPath and dataDir under DSH_HOME
   const config = resolveHostConfig({}, { cwd: root, dshHome });
   assert.equal(DEFAULT_TENANT_ID, 'personal');
   assert.equal(config.tenantId, 'personal');
+  assert.equal(config.dshHome, dshHome);
   assert.equal(config.policyPath, path.join(dshHome, 'access-grants', 'policy.json'));
   assert.equal(config.dataDir, path.join(dshHome, 'permission-grants', 'personal'));
+});
+
+test('staticWorkspaceRootsFor omits cwd only when it is a strict ancestor of DSH_HOME', () => {
+  const home = path.join(root, 'home');
+  const dshHome = path.join(home, '.dsh');
+  const explicit = path.join(root, 'explicit-workspace');
+  const fromHome = resolveHostConfig({ workspaceRoots: [explicit] }, { cwd: home, dshHome });
+  assert.deepEqual(staticWorkspaceRootsFor(fromHome, home), [explicit]);
+  const fromProject = resolveHostConfig({}, { cwd: explicit, dshHome });
+  assert.deepEqual(staticWorkspaceRootsFor(fromProject, explicit), [explicit]);
+  const dshHomeEqualsCwd = resolveHostConfig({}, { cwd: dshHome, dshHome });
+  assert.deepEqual(staticWorkspaceRootsFor(dshHomeEqualsCwd, dshHome), [dshHome]);
 });
 
 test('resolveHostConfig default paths stay outside the workspace', () => {
