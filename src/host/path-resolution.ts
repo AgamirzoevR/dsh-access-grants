@@ -10,10 +10,17 @@
  * Contract and decisions:
  * - `capability` is returned as the original lexical capability; `paths`
  *   preserves its order and each entry carries `lexicalPath` as received.
+ *   Core-snapshotted capabilities already contain normalized paths; raw
+ *   lexical forms are normalized before filesystem resolution. Like
+ *   `canonicalizeToolPath`/`extractCapability`, lexical `..` segments are
+ *   collapsed before links are followed, so callers must not use this helper
+ *   as raw OS-path resolution for unnormalized tool arguments containing both
+ *   links and `..`.
  * - `lexicalAbsolute` normalizes the capability path against the optional
- *   session working directory. Relative paths without a (non-empty) `cwd`
- *   fail closed; absolute paths work without `cwd`.
- * - When `cwd` is supplied it must be absolute and resolvable via realpath;
+ *   session working directory. An absent or empty `cwd` is treated as no
+ *   `cwd`: relative paths fail closed, absolute paths resolve with
+ *   `realCwd: null`.
+ * - A non-empty supplied `cwd` must be absolute and resolvable via realpath;
  *   an invalid or unavailable `cwd` fails closed even for absolute targets,
  *   because `differs`/matching-form containment depends on `realCwd`.
  * - Existing targets (files, directories, links) are resolved with `lstat`
@@ -37,13 +44,16 @@
  *   (`realCwd: null`, `differs: false`).
  * - `pathIndex` in failures is the index in the original
  *   `capability.paths` array.
- * - On Windows, UNC/extended-prefix paths are rejected fail closed because
- *   the core's policy path model has no UNC root representation.
+ * - On Windows, only drive-rooted paths (`X:/...`) are accepted as absolute.
+ *   UNC/extended-prefix, drive-relative (`C:foo`) and drive-less root-relative
+ *   paths (`/foo`, `\foo`) are rejected fail closed because they are ambiguous
+ *   or have no root representation in the core's policy path model.
  */
 
 import { lstatSync, realpathSync } from 'node:fs'
 import {
   GRANT_LIMITS,
+  PATH_LIMITS,
   normalizePath,
   snapshotCapability,
   type GrantCapability,
@@ -97,7 +107,6 @@ interface ParsedAbsolutePath {
 
 interface CwdState {
   readonly normalized: string
-  readonly parsed: ParsedAbsolutePath
   readonly real: string
 }
 
@@ -128,8 +137,10 @@ function parseAbsoluteNormalized(value: string): ParsedAbsolutePath | null {
 function parseSupportedAbsolute(value: string): ParsedAbsolutePath | null {
   const parsed = parseAbsoluteNormalized(value)
   if (parsed === null) return null
-  if (parsed.root !== '/' && !IS_WINDOWS) return null
-  return parsed
+  if (IS_WINDOWS) {
+    return parsed.root === '/' ? null : parsed
+  }
+  return parsed.root === '/' ? parsed : null
 }
 
 function formatAbsolute(root: AbsoluteRoot, segments: readonly string[]): string {
@@ -139,6 +150,12 @@ function formatAbsolute(root: AbsoluteRoot, segments: readonly string[]): string
 
 function isUnsupportedUnc(raw: string): boolean {
   return IS_WINDOWS && (raw.startsWith('\\\\') || raw.startsWith('//'))
+}
+
+function isAmbiguousWindowsPath(raw: string): boolean {
+  if (!IS_WINDOWS) return false
+  if (/^[A-Za-z]:(?![\\/])/.test(raw)) return true
+  return raw.startsWith('\\') && !raw.startsWith('\\\\')
 }
 
 function isRawAbsolute(raw: string): boolean {
@@ -249,7 +266,13 @@ function resolveLexicalAbsolute(
   cwdState: CwdState | undefined,
 ): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly message: string } {
   if (rawPath.length === 0) return { ok: false, message: 'Path must not be empty' }
+  if (rawPath.length > PATH_LIMITS.maxPathLength * 2) {
+    return { ok: false, message: `Path exceeds ${String(PATH_LIMITS.maxPathLength)} characters` }
+  }
   if (isUnsupportedUnc(rawPath)) return { ok: false, message: 'UNC paths are not supported' }
+  if (isAmbiguousWindowsPath(rawPath)) {
+    return { ok: false, message: 'Ambiguous Windows path form is not supported' }
+  }
 
   if (!isRawAbsolute(rawPath)) {
     if (cwdState === undefined) {
@@ -264,11 +287,12 @@ function resolveLexicalAbsolute(
     if (!relativeNormalized.ok) {
       return { ok: false, message: `Invalid path: ${relativeNormalized.message}` }
     }
-    const relativeSegments = relativeNormalized.path === '.' ? [] : relativeNormalized.path.split('/')
-    const joined = normalizePath(formatAbsolute(cwdState.parsed.root, [
-      ...cwdState.parsed.segments,
-      ...relativeSegments,
-    ]))
+    const joinedRaw = relativeNormalized.path === '.'
+      ? cwdState.normalized
+      : cwdState.normalized.endsWith('/')
+        ? `${cwdState.normalized}${relativeNormalized.path}`
+        : `${cwdState.normalized}/${relativeNormalized.path}`
+    const joined = normalizePath(joinedRaw)
     if (!joined.ok) return { ok: false, message: `Invalid path: ${joined.message}` }
     if (parseSupportedAbsolute(joined.path) === null) {
       return { ok: false, message: 'Resolved path must be absolute' }
@@ -279,35 +303,15 @@ function resolveLexicalAbsolute(
   const normalized = normalizePath(rawPath)
   if (!normalized.ok) return { ok: false, message: `Invalid path: ${normalized.message}` }
   if (parseSupportedAbsolute(normalized.path) === null) {
-    return { ok: false, message: 'Path must be absolute' }
+    return { ok: false, message: 'Path must be an absolute drive path' }
   }
   return { ok: true, path: normalized.path }
 }
 
-function sameSegment(first: string, second: string): boolean {
-  return IS_WINDOWS ? first.toLowerCase() === second.toLowerCase() : first === second
-}
-
-function sameRoot(first: AbsoluteRoot, second: AbsoluteRoot): boolean {
-  return IS_WINDOWS ? first.toLowerCase() === second.toLowerCase() : first === second
-}
-
-function relativizeInsideCwd(realAbsolute: string, realCwd: string | undefined): string {
+function matchingRealPath(realAbsolute: string, realCwd: string | undefined): string {
   if (realCwd === undefined) return realAbsolute
-  const target = parseAbsoluteNormalized(realAbsolute)
-  const cwd = parseAbsoluteNormalized(realCwd)
-  if (target === null || cwd === null) return realAbsolute
-  if (!sameRoot(target.root, cwd.root)) return realAbsolute
-  if (target.segments.length < cwd.segments.length) return realAbsolute
-  for (let index = 0; index < cwd.segments.length; index += 1) {
-    const targetSegment = target.segments[index]
-    const cwdSegment = cwd.segments[index]
-    if (targetSegment === undefined || cwdSegment === undefined || !sameSegment(targetSegment, cwdSegment)) {
-      return realAbsolute
-    }
-  }
-  const relativeSegments = target.segments.slice(cwd.segments.length)
-  return relativeSegments.length === 0 ? '.' : relativeSegments.join('/')
+  const canonical = canonicalizeToolPath(realAbsolute, realCwd)
+  return canonical.ok ? canonical.path : realAbsolute
 }
 
 /**
@@ -315,6 +319,7 @@ function relativizeInsideCwd(realAbsolute: string, realCwd: string | undefined):
  * on any uncertainty. See the module-level JSDoc for the full contract.
  */
 export function resolveCapabilityPaths(capability: GrantCapability, cwd: string | undefined): PathResolutionResult {
+  const lexicalCapability = capability
   try {
     if (!isPlainRecord(capability)) return pathFailure('Capability must be an object')
     if (!hasOnlyFields(capability, ['tool', 'effect', 'paths'])) {
@@ -327,18 +332,19 @@ export function resolveCapabilityPaths(capability: GrantCapability, cwd: string 
     })
     if (!base.ok) return pathFailure(`Invalid capability: ${base.message}`)
 
-    const rawPaths = capability.paths
+    const rawPaths: unknown = capability.paths
     if (!Array.isArray(rawPaths)) return pathFailure('Capability paths must be an array')
     if (rawPaths.length > GRANT_LIMITS.maxPaths) {
       return pathFailure(`Capability exceeds ${String(GRANT_LIMITS.maxPaths)} paths`)
     }
+    const lexicalPaths: string[] = []
     for (let index = 0; index < rawPaths.length; index += 1) {
-      if (typeof rawPaths[index] !== 'string') {
+      const item = rawPaths[index]
+      if (typeof item !== 'string') {
         return pathFailure('Capability path must be a string', index)
       }
+      lexicalPaths.push(item)
     }
-    const lexicalPaths = rawPaths as readonly string[]
-    const lexicalCapability = capability as unknown as GrantCapability
     if (lexicalPaths.length === 0) {
       return {
         ok: true,
@@ -356,19 +362,22 @@ export function resolveCapabilityPaths(capability: GrantCapability, cwd: string 
     let cwdState: CwdState | undefined
     if (typeof cwd === 'string' && cwd.length > 0) {
       if (isUnsupportedUnc(cwd)) return pathFailure('UNC paths are not supported')
+      if (isAmbiguousWindowsPath(cwd)) {
+        return pathFailure('Ambiguous Windows path form is not supported')
+      }
       const normalized = normalizePath(cwd)
       if (!normalized.ok) {
         return pathFailure(`Invalid session working directory: ${normalized.message}`)
       }
       const parsed = parseSupportedAbsolute(normalized.path)
       if (parsed === null) {
-        return pathFailure('Session working directory must be absolute')
+        return pathFailure('Session working directory must be an absolute drive path')
       }
       const real = normalizeRealPath(normalized.path)
       if (!real.ok) {
         return pathFailure(`Cannot resolve session working directory: ${real.message}`)
       }
-      cwdState = { normalized: normalized.path, parsed, real: real.path }
+      cwdState = { normalized: normalized.path, real: real.path }
     }
 
     const resolvedPaths: ResolvedCapabilityPath[] = []
@@ -382,7 +391,7 @@ export function resolveCapabilityPaths(capability: GrantCapability, cwd: string 
       const target = resolveTarget(lexical.path)
       if (!target.ok) return pathFailure(target.message, index)
 
-      const realPath = relativizeInsideCwd(target.realAbsolute, cwdState?.real)
+      const realPath = matchingRealPath(target.realAbsolute, cwdState?.real)
       const changed = realPath !== rawPath || target.realAbsolute !== lexical.path
       resolvedPaths.push({
         lexicalPath: rawPath,

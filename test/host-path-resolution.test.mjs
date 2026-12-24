@@ -14,7 +14,8 @@ import {
 import { resolveCapabilityPaths } from '../src/host/path-resolution.ts';
 
 function tempRoot() {
-  return mkdtempSync(path.join(os.tmpdir(), 'dsh-grants-path-'));
+  const root = mkdtempSync(path.join(os.tmpdir(), 'dsh-grants-path-'));
+  return realpathSync.native(root);
 }
 
 function toPosix(value) {
@@ -214,12 +215,23 @@ test('resolves directory links inside and outside cwd, link chains and link ance
       changed: true,
       exists: true,
     });
-    assert.deepEqual(
-      [...result.realCapability.paths].sort(),
-      [`${realOutside}/out-dir/outside.txt`, 'inside-dir/nested.txt'].sort(),
-    );
+    assert.deepEqual(result.realCapability.paths, [
+      `${realOutside}/out-dir/outside.txt`,
+      'inside-dir/nested.txt',
+    ]);
     assert.equal(result.realCapability.tool, 'read');
     assert.equal(result.realCapability.effect, 'read');
+
+    const absoluteLinkWithoutCwd = ok(capability([toPosix(linkIn)]), undefined);
+    assert.equal(absoluteLinkWithoutCwd.realCwd, null);
+    assert.deepEqual(absoluteLinkWithoutCwd.paths[0], {
+      lexicalPath: toPosix(linkIn),
+      lexicalAbsolute: toPosix(linkIn),
+      realPath: `${realWs}/inside-dir`,
+      realAbsolute: `${realWs}/inside-dir`,
+      changed: true,
+      exists: true,
+    });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -532,6 +544,39 @@ test('handles pathless capabilities without filesystem resolution', () => {
   assert.equal(result.realCwd, null);
   assert.equal(result.differs, false);
   assert.deepEqual(result.realCapability, { tool: 'read', effect: 'read', paths: [] });
+});
+
+test('fails closed on overlong raw relative paths', () => {
+  const { root, workspace } = createFixture();
+  try {
+    const overlong = `${'./'.repeat(1100)}inside-file.txt`;
+    const result = fail(capability([overlong]), workspace);
+    assert.equal(result.pathIndex, 0);
+    assert.match(result.message, /exceeds|too long|length/i);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('rejects ambiguous Windows path roots and UNC paths', (t) => {
+  if (process.platform !== 'win32') {
+    t.skip('Windows ambiguous path forms are platform-specific');
+    return;
+  }
+  const { root, workspace } = createFixture();
+  try {
+    for (const bad of ['C:inside-file.txt', '\\inside-file.txt', '/inside-file.txt']) {
+      const result = fail(capability([bad]), workspace);
+      assert.equal(result.pathIndex, 0);
+    }
+    const uncPath = fail(capability(['\\\\server\\share\\file.txt']), workspace);
+    assert.equal(uncPath.pathIndex, 0);
+    assert.match(uncPath.message, /UNC|unsupported/i);
+    assert.equal(fail(capability(['inside-file.txt']), 'C:workspace').pathIndex, undefined);
+    assert.equal(fail(capability(['inside-file.txt']), '\\\\server\\share').pathIndex, undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('fails closed on unavailable cwd and filesystem errors', () => {
