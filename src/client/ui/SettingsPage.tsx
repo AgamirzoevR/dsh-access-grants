@@ -3,14 +3,16 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type Dispatch,
   type ReactElement,
   type SetStateAction,
 } from 'react'
-import { isAction, type Policy, type ValidationIssue } from '../../core/index.ts'
+import { isAction, type ValidationIssue } from '../../core/index.ts'
 import {
   normalizeSessionOptions,
   type AccessGrantsClient,
@@ -26,24 +28,26 @@ import {
   auditField,
   auditTypeLabel,
   effectLabel,
-  initialPolicyEditorText,
   errorText,
   formatDateTime,
   formatRemaining,
   formatTtl,
   grantIsActiveAt,
   grantRemainingUses,
+  initialPolicyEditorState,
   localizePolicyError,
-  profileDisplayTitle,
   scopeLabel,
   sourceLabel,
   statusLabel,
   type GrantView,
+  type PolicyEditorMode,
   type PolicyHostErrorLike,
   type PolicyView,
   type Translate,
 } from '../model.ts'
+import { policyFormFromPolicy, policyJsonFromForm, type PolicyFormState } from '../policy-form.ts'
 import { Alert, IssueList, useNow } from './common.tsx'
+import { PolicyBuilder } from './PolicyBuilder.tsx'
 
 const NOOP_SUBSCRIBE = (): (() => void) => () => {}
 const EMPTY_SESSION_STATE: SessionState = { snapshot: null, loading: false, error: null }
@@ -82,20 +86,31 @@ function PolicyEditor(props: {
   readonly tenantId: string
   readonly policyView: PolicyView | null
   readonly setPolicyView: Dispatch<SetStateAction<PolicyView | null>>
+  readonly mode: PolicyEditorMode
+  readonly setMode: (mode: PolicyEditorMode) => void
+  readonly form: PolicyFormState | null
+  readonly setForm: Dispatch<SetStateAction<PolicyFormState | null>>
   readonly text: string
   readonly setText: (value: string) => void
   readonly baseline: string
   readonly setBaseline: (value: string) => void
+  readonly firstRunDraft: boolean
+  readonly setFirstRunDraft: (value: boolean) => void
   readonly loadError: unknown
 }): ReactElement {
   const {
-    t, client, locale, tenantId, policyView, setPolicyView, text, setText, baseline, setBaseline, loadError,
+    t, client, locale, tenantId, policyView, setPolicyView, mode, setMode, form, setForm,
+    text, setText, baseline, setBaseline, firstRunDraft, setFirstRunDraft, loadError,
   } = props
   const [busy, setBusy] = useState<BusyKind>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [hostError, setHostError] = useState<PolicyHostErrorLike | null>(null)
   const [issues, setIssues] = useState<readonly ValidationIssue[]>([])
+  const tabBaseId = useId()
   const dirty = text !== baseline
+  const effectiveMode: PolicyEditorMode = mode === 'form' && form !== null ? 'form' : 'json'
+  const textRef = useRef(text)
+  textRef.current = text
 
   useEffect(() => {
     if (!dirty) return
@@ -125,7 +140,7 @@ function PolicyEditor(props: {
     try {
       const result = await client.validatePolicy(text)
       if (result.ok) {
-        setPolicyView(prev => prev === null ? prev : { ...prev, error: null, errorAt: null })
+        setPolicyView(prev => prev === null || prev.policy === null ? prev : { ...prev, error: null, errorAt: null })
         setNotice({ kind: 'ok', key: 'settings.policy.valid', params: { hash: result.hash } })
       } else {
         setHostError(result.error)
@@ -151,6 +166,10 @@ function PolicyEditor(props: {
         setText(result.text)
         setBaseline(result.text)
         setNotice({ kind: 'ok', key: 'settings.policy.saved', params: { hash: result.hash } })
+        if (result.policy !== null) {
+          setFirstRunDraft(false)
+          if (effectiveMode !== 'form') setForm(policyFormFromPolicy(result.policy))
+        }
         await refreshPolicyView()
         client.notifyPolicyChanged()
       } else {
@@ -175,8 +194,20 @@ function PolicyEditor(props: {
     try {
       const result = await client.reloadPolicy()
       if (result.ok) {
-        setText(result.text)
-        setBaseline(result.text)
+        if (result.policy !== null) {
+          const nextForm = policyFormFromPolicy(result.policy)
+          const tenant = tenantId.trim().length > 0 ? tenantId : result.policy.tenantId
+          const canonical = policyJsonFromForm(nextForm, tenant)
+          setText(canonical)
+          setBaseline(canonical)
+          setForm(nextForm)
+          setFirstRunDraft(false)
+        } else {
+          setText(result.text)
+          setBaseline(result.text)
+          setForm(null)
+          setMode('json')
+        }
         setNotice({ kind: 'ok', key: 'settings.policy.reloaded', params: { hash: result.hash } })
         await refreshPolicyView()
         client.notifyPolicyChanged()
@@ -193,14 +224,61 @@ function PolicyEditor(props: {
     }
   }
 
+  const applyForm = (next: PolicyFormState): void => {
+    setForm(next)
+    setText(policyJsonFromForm(next, tenantId.trim().length > 0 ? tenantId : next.tenantId))
+    setNotice(null)
+    setHostError(null)
+    setIssues([])
+  }
+
+  const openJsonTab = (): void => {
+    if (busy !== null || effectiveMode === 'json') return
+    if (form !== null) {
+      setText(policyJsonFromForm(form, tenantId.trim().length > 0 ? tenantId : form.tenantId))
+    }
+    setMode('json')
+  }
+
+  const openFormTab = async (): Promise<void> => {
+    if (busy !== null || effectiveMode === 'form') return
+    const requestedText = text
+    setBusy('validate')
+    setNotice(null)
+    setHostError(null)
+    setIssues([])
+    try {
+      const result = await client.validatePolicy(requestedText)
+      if (textRef.current !== requestedText) return
+      if (!result.ok) {
+        setHostError(result.error)
+        setIssues(result.error.issues ?? [])
+        setNotice({ kind: 'warn', key: 'settings.policy.formRequiresValid' })
+        return
+      }
+      if (result.policy === null) {
+        setHostError({
+          code: 'invalid_response',
+          message: 'Validated policy response is missing the normalized policy',
+        })
+        setNotice({ kind: 'warn', key: 'settings.policy.formRequiresValid' })
+        return
+      }
+      const nextForm = policyFormFromPolicy(result.policy)
+      setForm(nextForm)
+      setText(policyJsonFromForm(nextForm, tenantId.trim().length > 0 ? tenantId : nextForm.tenantId))
+      setMode('form')
+      setPolicyView(prev => prev === null || prev.policy === null ? prev : { ...prev, error: null, errorAt: null })
+    } catch (error: unknown) {
+      setNotice({ kind: 'error', error })
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const currentError = hostError ?? policyView?.error ?? null
   const currentIssues = currentError === null ? [] : issues.length > 0 ? issues : (currentError.issues ?? [])
   const showNoPolicy = policyView !== null && policyView.policy === null && policyView.error === null
-  const showFirstRunDraft = policyView !== null
-    && policyView.text === null
-    && policyView.policy === null
-    && (policyView.error === null || policyView.error.code === 'policy.read_failed')
-    && text.trim().length > 0
   return (
     <section className="ag-card" data-access-grants="policy-editor">
       <div className="ag-row ag-row--between">
@@ -249,7 +327,7 @@ function PolicyEditor(props: {
         </Alert>
       ) : null}
       {showNoPolicy ? <Alert kind="warn">{t('settings.policy.noPolicy')}</Alert> : null}
-      {showFirstRunDraft ? <Alert kind="warn">{t('settings.policy.firstRunDraft')}</Alert> : null}
+      {firstRunDraft ? <Alert kind="warn">{t('settings.policy.firstRunDraft')}</Alert> : null}
       {loadError === null ? null : <Alert kind="error">{errorText(loadError, t)}</Alert>}
       {currentError === null ? null : (
         <Alert kind="error">
@@ -266,67 +344,74 @@ function PolicyEditor(props: {
             {'error' in notice ? errorText(notice.error, t) : t(notice.key, notice.params)}
           </Alert>
         )}
-      <textarea
-        className="ag-textarea"
-        aria-label={t('settings.policy.editorAria')}
-        data-access-grants="policy-text"
-        spellCheck={false}
-        value={text}
-        disabled={busy === 'save' || busy === 'reload'}
-        onChange={(event) => {
-          setText(event.target.value)
-          setNotice(null)
-          setHostError(null)
-          setIssues([])
-        }}
-      />
-    </section>
-  )
-}
-
-function ProfilesCard(props: {
-  readonly t: Translate
-  readonly locale: 'en' | 'ru'
-  readonly policy: Policy | null
-}): ReactElement {
-  const { t, locale, policy } = props
-  const profiles = policy?.sessionProfiles ?? []
-  return (
-    <section className="ag-card" data-access-grants="session-profiles">
-      <h3>{t('settings.profiles.title')}</h3>
-      {profiles.length === 0
-        ? <div className="ag-subtle">{t('settings.profiles.none')}</div>
+      <div className="ag-tabs" role="tablist" aria-label={t('settings.policy.modesAria')}>
+        <button
+          type="button"
+          role="tab"
+          id={`${tabBaseId}-form-tab`}
+          aria-selected={effectiveMode === 'form'}
+          aria-controls={`${tabBaseId}-form-panel`}
+          className={`ag-tab${effectiveMode === 'form' ? ' ag-tab--active' : ''}`}
+          data-access-grants="policy-mode-form"
+          disabled={busy !== null}
+          onClick={() => { void openFormTab() }}
+        >
+          {t('settings.policy.modeForm')}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id={`${tabBaseId}-json-tab`}
+          aria-selected={effectiveMode === 'json'}
+          aria-controls={`${tabBaseId}-json-panel`}
+          className={`ag-tab${effectiveMode === 'json' ? ' ag-tab--active' : ''}`}
+          data-access-grants="policy-mode-json"
+          disabled={busy !== null}
+          onClick={openJsonTab}
+        >
+          {t('settings.policy.modeJson')}
+        </button>
+      </div>
+      {effectiveMode === 'form' && form !== null
+        ? (
+          <div
+            id={`${tabBaseId}-form-panel`}
+            role="tabpanel"
+            aria-labelledby={`${tabBaseId}-form-tab`}
+          >
+            <PolicyBuilder
+              t={t}
+              locale={locale}
+              tenantId={tenantId}
+              form={form}
+              issues={currentIssues}
+              disabled={busy !== null}
+              onChange={applyForm}
+            />
+          </div>
+        )
         : (
-          <div className="ag-table-wrap">
-            <table className="ag-table">
-              <thead>
-                <tr>
-                  <th>{t('settings.profiles.profile')}</th>
-                  <th>{t('settings.profiles.defaultAction')}</th>
-                  <th>{t('settings.profiles.rules')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {profiles.map(profile => (
-                  <tr key={profile.id}>
-                    <td>
-                      <div>{profileDisplayTitle(profile, locale)}</div>
-                      <div className="ag-code ag-subtle">{profile.id}</div>
-                    </td>
-                    <td>{profile.defaultAction === undefined ? '—' : actionLabel(profile.defaultAction, t)}</td>
-                    <td>
-                      {profile.rules.length === 0
-                        ? '—'
-                        : profile.rules.map(rule => (
-                          <div key={rule.ruleId} className="ag-code">
-                            {rule.ruleId}: {actionLabel(rule.action, t)}
-                          </div>
-                        ))}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div
+            id={`${tabBaseId}-json-panel`}
+            role="tabpanel"
+            aria-labelledby={`${tabBaseId}-json-tab`}
+            className="ag-stack"
+          >
+            <div className="ag-subtle">{t('settings.policy.jsonHint')}</div>
+            <textarea
+              className="ag-textarea"
+              aria-label={t('settings.policy.editorAria')}
+              data-access-grants="policy-text"
+              spellCheck={false}
+              value={text}
+              disabled={busy !== null}
+              onChange={(event) => {
+                setText(event.target.value)
+                setNotice(null)
+                setHostError(null)
+                setIssues([])
+              }}
+            />
           </div>
         )}
     </section>
@@ -591,8 +676,11 @@ function SettingsPageView(props: SettingsPageProps & { readonly sessions: readon
   const locale = getLocale()
   const [tenantId, setTenantId] = useState('')
   const [policyView, setPolicyView] = useState<PolicyView | null>(null)
+  const [form, setForm] = useState<PolicyFormState | null>(null)
+  const [mode, setMode] = useState<PolicyEditorMode>('json')
   const [text, setText] = useState('')
   const [baseline, setBaseline] = useState('')
+  const [firstRunDraft, setFirstRunDraft] = useState(false)
   const [loadError, setLoadError] = useState<unknown>(null)
 
   useEffect(() => {
@@ -601,11 +689,14 @@ function SettingsPageView(props: SettingsPageProps & { readonly sessions: readon
       try {
         const snapshot = await client.fetchSnapshot()
         if (cancelled) return
+        const initial = initialPolicyEditorState(snapshot.policy, snapshot.tenantId)
         setTenantId(snapshot.tenantId)
         setPolicyView(snapshot.policy)
-        const initialText = initialPolicyEditorText(snapshot.policy, snapshot.tenantId)
-        setText(initialText)
-        setBaseline(initialText)
+        setText(initial.text)
+        setBaseline(initial.baseline)
+        setForm(initial.form)
+        setMode(initial.mode)
+        setFirstRunDraft(initial.firstRunDraft)
         setLoadError(null)
       } catch (error: unknown) {
         if (!cancelled) setLoadError(error)
@@ -628,13 +719,18 @@ function SettingsPageView(props: SettingsPageProps & { readonly sessions: readon
         tenantId={tenantId}
         policyView={policyView}
         setPolicyView={setPolicyView}
+        mode={mode}
+        setMode={setMode}
+        form={form}
+        setForm={setForm}
         text={text}
         setText={setText}
         baseline={baseline}
         setBaseline={setBaseline}
+        firstRunDraft={firstRunDraft}
+        setFirstRunDraft={setFirstRunDraft}
         loadError={loadError}
       />
-      <ProfilesCard t={t} locale={locale} policy={policyView?.policy ?? null} />
       <GrantsCard t={t} client={client} locale={locale} sessions={sessions} />
       <AuditCard t={t} client={client} locale={locale} />
     </section>

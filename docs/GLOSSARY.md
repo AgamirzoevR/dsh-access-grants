@@ -60,6 +60,14 @@ _Avoid_: Action (для эффекта), category
 JSON-документ версии `version: 1` с **Rule**, `defaultAction` и **Session profile**; задаёт жёсткие рамки и значения по умолчанию для **Tenant**.
 _Avoid_: Config, ruleset, ACL
 
+**Policy editor** (RU: редактор политики):
+Визуальный режим Settings → «Права доступа» с вкладками «Правила» и «JSON»: форма представляет тот же строгий `policy v1`, JSON остаётся полным fallback; оба режима работают с одним черновиком и сохраняют только по явному действию владельца.
+_Avoid_: Policy builder UI, visual config
+
+**Policy draft** (RU: черновик политики):
+Несохранённое каноническое состояние **Policy** в редакторе (общее для формы и JSON, включая deny-by-default черновик первого запуска); сравнивается с baseline для dirty-баннера и не записывается на диск без явного Save через owner-only `savePolicy`.
+_Avoid_: Temp policy, unsaved config
+
 **Rule** (RU: правило):
 Элемент **Policy** с уникальным `id`, селекторами `match`, действием и (для `ask`) **Grant bounds**.
 _Avoid_: Entry, matcher
