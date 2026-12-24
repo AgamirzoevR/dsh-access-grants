@@ -4,7 +4,7 @@
 
 ### 1. Summary
 
-- Package: `dsh-access-grants@0.0.0` (MIT), ESM host plugin + lazy-CJS browser bundle.
+- Package: `dsh-access-grants@0.1.0` (MIT), ESM host plugin + lazy-CJS browser bundle + DSH bundle patch (`cordis.patch.yml`).
 - **Runtime dependencies: NONE** (`dependencies` is absent; `optionalDependencies`/bundled deps absent).
 - **Network / telemetry: NONE** in plugin source (`src/`): no `fetch`/`http`/`https`/WebSocket/XMLHttpRequest/EventSource/sendBeacon, no `child_process`, `eval`, `new Function`, dynamic `import()`/`require()`, native modules. Enforced by gates.
 - **No third-party bundled code**: the client allowlist is the DSH baseline set `react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`; the current `lib/client.js` requires only `react`, `react-dom`, `react/jsx-runtime`. Server entry keeps Node built-ins and peer `@deepseek-ai/*` external.
@@ -40,34 +40,36 @@ No other packages are allowed; `npm run check:zero-deps` rejects unexpected devD
 
 - `npm ci` installs only the agreed devDependencies from `package-lock.json`; they are used by `npm run build` (`tsc -p tsconfig.build.json` emits declarations and validates types; esbuild bundles own source).
 - Host artifact `lib/index.js` is ESM; Node built-ins and peer packages remain external. Client artifact `lib/client.js` is a single lazy-CJS `window.__ModuleLoader__.load({ id: "dsh-access-grants", factory })` bundle; `npm run check:client-bundle` verifies the wrapper, that only DSH baseline React modules (`react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`) are allowed to be required, and that no banned browser APIs appear.
-- `lib/` is a build artifact and is not committed to git (`.gitignore`); build it before installing/running.
-- `files` in `package.json` ships only `lib`, `locale`, selected docs and READMEs; `src/`, `test/`, `scripts/` and devDependencies are not needed at runtime.
-- No install/postinstall scripts are declared.
+- `lib/` is a build artifact and is not committed to git (`.gitignore`); `prepack` runs `npm run build`, so `npm pack`/`npm publish` include the built `lib/` and the bundle patch.
+- `files` in `package.json` ships only `lib`, `locale`, `cordis.patch.yml`, selected docs (including `docs/PUBLISHING.md`) and READMEs; `src/`, `test/`, `scripts/` and devDependencies are not needed at runtime. `npm run check:pack` verifies the tarball composition.
+- No install/postinstall scripts are declared; package installation does not execute package code.
 
 ### 4. Source and file inventory
 
 Tracked repository files (`git ls-files`):
 
-- **Root**: `package.json`, `package-lock.json`, `tsconfig.json`, `tsconfig.build.json`, `README.md`, `README.en.md`, `AGENTS.md`, `.gitignore`.
+- **Root**: `package.json`, `package-lock.json`, `cordis.patch.yml`, `tsconfig.json`, `tsconfig.build.json`, `README.md`, `README.en.md`, `AGENTS.md`, `.gitignore`.
 - **Host source (`src/`)**: `index.ts`, `identity.ts`, `dsh-types.ts`, `ambient.d.ts`; `compat/dsh.ts`, `compat/client.ts`; `host/{atomic-file,audit-log,capability,config,file-safety,path-resolution,policy-manager,remote,runtime,schema,tenant-store,validation}.ts`; `shared/approval.ts`.
 - **Core (`src/core/`)**: `types.ts`, `limits.ts`, `guards.ts`, `duration.ts`, `path.ts`, `policy.ts`, `agents.ts`, `rules.ts`, `grants.ts`, `settings.ts`, `evaluate.ts`, `index.ts` (pure, no Node/DSH/I/O/clock; `check:core`).
 - **Client (`src/client/`)**: `index.ts`, `remote.ts`, `store.ts`, `model.ts`, `locales.ts`, `approval-select.ts`, `actions.ts`, `ui/{ApprovalCard,HeaderChip,SessionPanel,SettingsPage,common}.tsx`, `ui/styles.ts`.
 - **Locale metadata**: `locale/en.json`, `locale/ru.json`.
-- **Scripts**: `build.mjs`, `clean.mjs`, `check-zero-deps.mjs`, `check-banned-apis.mjs`, `check-core-autonomy.mjs`, `check-locale.mjs`, `check-client-bundle.mjs`, `verify-dsh.mjs`, `ui-harness.mjs`.
-- **Tests**: `test/*.test.mjs` (unit, contract, hardening, fuzzing, gate tests) and `test/fixtures/{stage2-driver,ui-driver}.mjs` (test-only DSH drivers, not part of `src/`).
-- **Docs**: `docs/{SECURITY,COMPATIBILITY,AUDIT,SBOM,GLOSSARY,SPIKE}.md`, `docs/sbom.cdx.json`, `docs/adr/0001`–`0008`. Local working documents `docs/SPEC.md` and `docs/PROGRESS.md` are intentionally not committed.
+- **Scripts**: `build.mjs`, `clean.mjs`, `check-zero-deps.mjs`, `check-banned-apis.mjs`, `check-core-autonomy.mjs`, `check-locale.mjs`, `check-client-bundle.mjs`, `check-pack.mjs`, `npm-cli.mjs`, `verify-dsh.mjs`, `verify-install.mjs`, `ui-harness.mjs`.
+- **Tests**: `test/*.test.mjs` (unit, contract, hardening, fuzzing, gate tests) and `test/fixtures/{stage2-driver,ui-driver,install-driver}.mjs` (test-only DSH drivers, not part of `src/`).
+- **Docs**: `docs/{SECURITY,COMPATIBILITY,AUDIT,SBOM,PUBLISHING,GLOSSARY,SPIKE}.md`, `docs/sbom.cdx.json`, `docs/adr/0001`–`0009`. Local working documents `docs/SPEC.md` and `docs/PROGRESS.md` are intentionally not committed.
 
 ### 5. Verification commands
 
 ```sh
-npm run check              # typecheck + tests + build + zero-deps + banned-apis + core + locale + client-bundle
-npm run verify:dsh         # real DSH 0.3.0-rc.4 composition (after build)
+npm run check              # typecheck + build + tests + zero-deps + banned-apis + core + locale + client-bundle + check:pack
+npm run verify:dsh         # real DSH 0.3.0-rc.5 composition (after build, 23 checks)
+npm run verify:install     # tarball bundle install into isolated DSH 0.3.0-rc.5 profile (after build)
 npm run check:zero-deps    # no runtime deps, allowed imports/peers/devDeps only
 npm run check:banned-apis  # no network/child_process/eval/Function/dynamic import/require/native modules in src/
 npm run check:core         # core autonomy (no Node/DSH/clock/randomness)
 npm run check:locale       # EN/RU dictionary parity, placeholders, used keys, locale metadata
 npm run check:client-bundle# lazy-CJS loader, baseline-only requires, no banned browser APIs
-npm run ui:harness         # optional manual browser e2e harness (DSH 0.3.0-rc.4)
+npm run check:pack         # npm pack tarball contains bundle patch, lib, locale, docs; no src/test/scripts
+npm run ui:harness         # optional manual browser e2e harness (DSH 0.3.0-rc.5)
 ```
 
 Static file scan scope: `src/**/*.{ts,tsx,js,mjs,cjs}`. No source file imports network/process/dynamic-code APIs; see `docs/SECURITY.md` for the threat model and limitations.
@@ -76,7 +78,7 @@ Static file scan scope: `src/**/*.{ts,tsx,js,mjs,cjs}`. No source file imports n
 
 ### 1. Кратко
 
-- Пакет: `dsh-access-grants@0.0.0` (MIT), ESM host-плагин + lazy-CJS browser bundle.
+- Пакет: `dsh-access-grants@0.1.0` (MIT), ESM host-плагин + lazy-CJS browser bundle + bundle-патч DSH (`cordis.patch.yml`).
 - **Runtime-зависимостей НЕТ** (`dependencies` отсутствует; `optionalDependencies`/bundled отсутствуют).
 - **Сеть/телеметрия: НЕТ** в исходниках плагина (`src/`): нет `fetch`/`http`/`https`/WebSocket/XMLHttpRequest/EventSource/sendBeacon, `child_process`, `eval`, `new Function`, динамических `import()`/`require()`, нативных модулей; проверяется гейтами.
 - **Сторонний код не бандлится**: разрешённый список клиента — baseline-модули DSH `react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`; текущий `lib/client.js` требует только `react`, `react-dom`, `react/jsx-runtime`. Серверный бандл оставляет Node built-ins и peer `@deepseek-ai/*` внешними.
@@ -112,33 +114,35 @@ Static file scan scope: `src/**/*.{ts,tsx,js,mjs,cjs}`. No source file imports n
 
 - `npm ci` ставит только согласованные devDependencies из `package-lock.json`; `npm run build` запускает `tsc` (декларации и typecheck) и esbuild (сборка собственного кода).
 - `lib/index.js` — ESM; Node built-ins и peer-пакеты остаются внешними. `lib/client.js` — один lazy-CJS бандл `window.__ModuleLoader__.load({ id: "dsh-access-grants", factory })`; `npm run check:client-bundle` проверяет обёртку, разрешённый baseline-список React (`react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`), отсутствие сторонних `require` и запрещённых браузерных API.
-- `lib/` — артефакт сборки, в git не коммитится; собрать перед установкой/запуском.
-- `files` в `package.json` включает только `lib`, `locale`, выбранные docs и README; `src/`, `test/`, `scripts/` и devDependencies в runtime не нужны.
-- Install/postinstall-скриптов нет.
+- `lib/` — артефакт сборки, в git не коммитится; `prepack` запускает `npm run build`, поэтому `npm pack`/`npm publish` включают собранный `lib/` и bundle-патч.
+- `files` в `package.json` включает только `lib`, `locale`, `cordis.patch.yml`, выбранные docs (включая `docs/PUBLISHING.md`) и README; `src/`, `test/`, `scripts/` и devDependencies в runtime не нужны. `npm run check:pack` проверяет состав tarball.
+- Install/postinstall-скриптов нет; установка пакета не выполняет код пакета.
 
 ### 4. Перечень файлов
 
 Отслеживаемые файлы репозитория (`git ls-files`):
 
-- **Корень**: `package.json`, `package-lock.json`, `tsconfig.json`, `tsconfig.build.json`, `README.md`, `README.en.md`, `AGENTS.md`, `.gitignore`.
+- **Корень**: `package.json`, `package-lock.json`, `cordis.patch.yml`, `tsconfig.json`, `tsconfig.build.json`, `README.md`, `README.en.md`, `AGENTS.md`, `.gitignore`.
 - **Host (`src/`)**: `index.ts`, `identity.ts`, `dsh-types.ts`, `ambient.d.ts`; `compat/dsh.ts`, `compat/client.ts`; `host/{atomic-file,audit-log,capability,config,file-safety,path-resolution,policy-manager,remote,runtime,schema,tenant-store,validation}.ts`; `shared/approval.ts`.
 - **Ядро (`src/core/`)**: `types.ts`, `limits.ts`, `guards.ts`, `duration.ts`, `path.ts`, `policy.ts`, `agents.ts`, `rules.ts`, `grants.ts`, `settings.ts`, `evaluate.ts`, `index.ts` (чистое, без Node/DSH/I/O/часов; `check:core`).
 - **Клиент (`src/client/`)**: `index.ts`, `remote.ts`, `store.ts`, `model.ts`, `locales.ts`, `approval-select.ts`, `actions.ts`, `ui/{ApprovalCard,HeaderChip,SessionPanel,SettingsPage,common}.tsx`, `ui/styles.ts`.
 - **Locale-метаданные**: `locale/en.json`, `locale/ru.json`.
-- **Скрипты**: `build.mjs`, `clean.mjs`, `check-zero-deps.mjs`, `check-banned-apis.mjs`, `check-core-autonomy.mjs`, `check-locale.mjs`, `check-client-bundle.mjs`, `verify-dsh.mjs`, `ui-harness.mjs`.
-- **Тесты**: `test/*.test.mjs` (юнит, контрактные, hardening, фаззинг, тесты гейтов) и `test/fixtures/{stage2-driver,ui-driver}.mjs` (тестовые драйверы DSH, не часть `src/`).
-- **Документация**: `docs/{SECURITY,COMPATIBILITY,AUDIT,SBOM,GLOSSARY,SPIKE}.md`, `docs/sbom.cdx.json`, `docs/adr/0001`–`0008`. Локальные рабочие документы `docs/SPEC.md` и `docs/PROGRESS.md` намеренно не коммитятся.
+- **Скрипты**: `build.mjs`, `clean.mjs`, `check-zero-deps.mjs`, `check-banned-apis.mjs`, `check-core-autonomy.mjs`, `check-locale.mjs`, `check-client-bundle.mjs`, `check-pack.mjs`, `npm-cli.mjs`, `verify-dsh.mjs`, `verify-install.mjs`, `ui-harness.mjs`.
+- **Тесты**: `test/*.test.mjs` (юнит, контрактные, hardening, фаззинг, тесты гейтов) и `test/fixtures/{stage2-driver,ui-driver,install-driver}.mjs` (тестовые драйверы DSH, не часть `src/`).
+- **Документация**: `docs/{SECURITY,COMPATIBILITY,AUDIT,SBOM,PUBLISHING,GLOSSARY,SPIKE}.md`, `docs/sbom.cdx.json`, `docs/adr/0001`–`0009`. Локальные рабочие документы `docs/SPEC.md` и `docs/PROGRESS.md` намеренно не коммитятся.
 
 ### 5. Команды проверки
 
 ```sh
 npm run check
 npm run verify:dsh
+npm run verify:install
 npm run check:zero-deps
 npm run check:banned-apis
 npm run check:core
 npm run check:locale
 npm run check:client-bundle
+npm run check:pack
 npm run ui:harness
 ```
 
