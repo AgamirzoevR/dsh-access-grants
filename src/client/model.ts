@@ -4,18 +4,27 @@
  * settings drafts. No React, DOM, DSH or Node APIs live here.
  */
 
-import { ACTION_STRICTNESS, isAction } from '../core/index.ts'
+import { ACTION_STRICTNESS, isAction, POLICY_LIMITS } from '../core/index.ts'
 import type {
   Action,
+  AgentSelector,
   Grant,
   GrantScope,
   GrantSource,
   GrantStatus,
   Policy,
+  PolicyEffect,
   SessionProfile,
   SessionSettings,
   ValidationIssue,
 } from '../core/index.ts'
+import type {
+  GrantFormState,
+  PolicyFormState,
+  ProfileFormState,
+  RuleFormState,
+} from './policy-form.ts'
+import { policyFormFromPolicy, policyJsonFromForm } from './policy-form.ts'
 import {
   ACCESS_GRANTS_APPROVAL_ID,
   isApprovalMetadata,
@@ -97,6 +106,26 @@ const EXPIRING_SOON_MS = 5 * 60_000
 const ACTIONS: readonly Action[] = ['allow', 'ask', 'deny']
 const DURATION_PATTERN = /^([1-9][0-9]{0,8})(ms|s|m|h|d)$/
 
+/** Default-action choices in the order shown by the visual editor (safest first). */
+export const DEFAULT_ACTION_CHOICES: readonly Action[] = ['deny', 'ask', 'allow']
+/** Policy-level effects offered as checkboxes in the rule editor. */
+export const POLICY_EFFECT_CHOICES: readonly PolicyEffect[] = ['read', 'write', 'delete', 'execute', 'network']
+/** Known DSH tool names offered as quick suggestions; arbitrary names remain editable. */
+export const DSH_TOOL_SUGGESTIONS: readonly string[] = [
+  'read',
+  'read_image',
+  'write',
+  'edit',
+  'apply_patch',
+  'glob',
+  'grep',
+  'bash',
+  'web_search',
+  'web_fetch',
+]
+/** Common grant TTL presets; any valid duration can still be typed manually. */
+export const GRANT_TTL_PRESETS: readonly string[] = ['15m', '1h', 'session']
+
 /** Safe deny-by-default draft for the first-run policy editor (never auto-saved). */
 export function defaultPolicyDraft(tenantId: string): string {
   const tenant = tenantId.trim().length > 0 ? tenantId : 'personal'
@@ -119,6 +148,252 @@ export function initialPolicyEditorText(
     return defaultPolicyDraft(tenantId)
   }
   return source
+}
+
+function sanitizeIdBase(raw: string, fallback: string): string {
+  const cleaned = raw.trim().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '')
+  return cleaned.length > 0 ? cleaned : fallback
+}
+
+/** Build a unique copy id by appending `-copy`, `-copy-2`, ... within the id limit. */
+export function nextCopyId(
+  baseId: string,
+  existingIds: readonly string[],
+  maxLength: number = POLICY_LIMITS.maxRuleIdLength,
+): string {
+  const existing = new Set(existingIds.map(id => id.trim()))
+  const baseFull = sanitizeIdBase(baseId, 'copy')
+  for (let counter = 1; ; counter += 1) {
+    const suffix = counter === 1 ? '-copy' : `-copy-${String(counter)}`
+    const room = Math.max(1, maxLength - suffix.length)
+    const base = baseFull.slice(0, room).replace(/[._-]+$/, '') || 'c'
+    const candidate = `${base}${suffix}`
+    if (!existing.has(candidate)) return candidate
+  }
+}
+
+function nextNumberedId(prefix: string, existingIds: readonly string[], maxLength: number): string {
+  const existing = new Set(existingIds.map(id => id.trim()))
+  for (let counter = 1; ; counter += 1) {
+    const suffix = `-${String(counter)}`
+    const base = prefix.slice(0, Math.max(1, maxLength - suffix.length))
+    const candidate = `${base}${suffix}`
+    if (!existing.has(candidate)) return candidate
+  }
+}
+
+function cloneGrantForm(grant: GrantFormState): GrantFormState {
+  return {
+    ttl: [...grant.ttl],
+    ...(grant.maxTtl === undefined ? {} : { maxTtl: grant.maxTtl }),
+    maxUses: grant.maxUses,
+    subagents: grant.subagents,
+    ...(grant.agents === undefined ? {} : { agents: [...grant.agents] }),
+    scopes: [...grant.scopes],
+  }
+}
+
+/** Conservative default grant bounds when a grant block is first enabled on an ask rule. */
+export function defaultGrantForm(): GrantFormState {
+  return { ttl: ['15m'], maxUses: 1, subagents: false, scopes: ['call'] }
+}
+
+/** New rule draft: deny by default until the owner explicitly chooses another action. */
+export function newRuleForm(existingRules: readonly RuleFormState[]): RuleFormState {
+  return {
+    id: nextNumberedId('rule', existingRules.map(rule => rule.id), POLICY_LIMITS.maxRuleIdLength),
+    action: 'deny',
+    match: { tools: [], effects: [], paths: [], agents: [] },
+  }
+}
+
+/** Deep-clone a rule under a unique id; grant bounds are preserved only for ask rules. */
+export function duplicateRuleForm(
+  rule: RuleFormState,
+  existingRules: readonly RuleFormState[],
+): RuleFormState {
+  const id = nextCopyId(rule.id, existingRules.map(item => item.id), POLICY_LIMITS.maxRuleIdLength)
+  const match = {
+    tools: [...rule.match.tools],
+    effects: [...rule.match.effects],
+    paths: [...rule.match.paths],
+    agents: [...rule.match.agents],
+  }
+  return {
+    id,
+    action: rule.action,
+    match,
+    ...(rule.action === 'ask' && rule.grant !== undefined ? { grant: cloneGrantForm(rule.grant) } : {}),
+  }
+}
+
+/** Change a rule action; grant bounds are allowed only on ask rules and cleared otherwise. */
+export function changeRuleAction(rule: RuleFormState, action: Action): RuleFormState {
+  if (action === 'ask' && rule.grant !== undefined) {
+    return { id: rule.id, action, match: rule.match, grant: rule.grant }
+  }
+  return { id: rule.id, action, match: rule.match }
+}
+
+/** Enable (with safe defaults) or remove the grant block of an ask rule. */
+export function withRuleGrant(rule: RuleFormState, enabled: boolean): RuleFormState {
+  if (rule.action !== 'ask') return rule
+  if (enabled) {
+    return rule.grant === undefined
+      ? { id: rule.id, action: rule.action, match: rule.match, grant: defaultGrantForm() }
+      : rule
+  }
+  return { id: rule.id, action: rule.action, match: rule.match }
+}
+
+/** New session profile draft with an empty title and no tightenings. */
+export function newProfileForm(existingProfiles: readonly ProfileFormState[]): ProfileFormState {
+  return {
+    id: nextNumberedId('profile', existingProfiles.map(profile => profile.id), POLICY_LIMITS.maxProfileIdLength),
+    titleEn: '',
+    titleRu: '',
+    rules: [],
+  }
+}
+
+/** Deep-clone a session profile under a unique id. */
+export function duplicateProfileForm(
+  profile: ProfileFormState,
+  existingProfiles: readonly ProfileFormState[],
+): ProfileFormState {
+  return {
+    id: nextCopyId(profile.id, existingProfiles.map(item => item.id), POLICY_LIMITS.maxProfileIdLength),
+    titleEn: profile.titleEn,
+    titleRu: profile.titleRu,
+    ...(profile.defaultAction === undefined ? {} : { defaultAction: profile.defaultAction }),
+    rules: profile.rules.map(tightening => ({ ruleId: tightening.ruleId, action: tightening.action })),
+  }
+}
+
+/** Next stricter action for a rule tightening; a deny rule has no stricter action. */
+export function nextTighteningAction(action: Action): Action {
+  return ruleActionChoices(action).find(candidate => candidate !== action) ?? action
+}
+
+/** Display title for an editable session profile in the active UI locale. */
+export function profileFormDisplayTitle(
+  profile: Pick<ProfileFormState, 'id' | 'titleEn' | 'titleRu'>,
+  locale: 'en' | 'ru',
+): string {
+  const selected = locale === 'ru' ? profile.titleRu : profile.titleEn
+  if (selected.trim().length > 0) return selected
+  const fallback = locale === 'ru' ? profile.titleEn : profile.titleRu
+  if (fallback.trim().length > 0) return fallback
+  return profile.id.length > 0 ? profile.id : '—'
+}
+
+export interface AgentSelectorParts {
+  readonly main: boolean
+  readonly subagent: boolean
+  readonly other: readonly string[]
+}
+
+/** Split fixed agent role checkboxes from free-form preset selectors. */
+export function splitAgentSelectors(agents: readonly string[]): AgentSelectorParts {
+  return {
+    main: agents.includes('main'),
+    subagent: agents.includes('subagent'),
+    other: agents.filter(value => value !== 'main' && value !== 'subagent'),
+  }
+}
+
+/** Toggle the fixed `main`/`subagent` selector while preserving other selectors. */
+export function toggleAgentSelector(
+  agents: readonly AgentSelector[],
+  selector: 'main' | 'subagent',
+  checked: boolean,
+): readonly AgentSelector[] {
+  const present = agents.includes(selector)
+  if (checked) return present ? agents : [...agents, selector]
+  return present ? agents.filter(value => value !== selector) : agents
+}
+
+/** Compose agent selectors from role checkboxes and one-selector-per-line text. */
+export function composeAgentSelectors(
+  main: boolean,
+  subagent: boolean,
+  otherText: string,
+): readonly AgentSelector[] {
+  const result: AgentSelector[] = []
+  if (main) result.push('main')
+  if (subagent) result.push('subagent')
+  if (otherText.length > 0) {
+    for (const line of otherText.replace(/\r\n?/g, '\n').split('\n')) {
+      const trimmed = line.trim()
+      if (trimmed === 'main' || trimmed === 'subagent') continue
+      result.push(trimmed as AgentSelector)
+    }
+  }
+  return result
+}
+
+/** Localized one-line summary of a rule's match selectors for the rules list. */
+export function ruleConditionSummary(rule: RuleFormState, t: Translate): string {
+  const parts: string[] = []
+  const tools = rule.match.tools.map(value => value.trim()).filter(value => value.length > 0)
+  const effects = rule.match.effects.filter(value => typeof value === 'string' && value.length > 0)
+  const paths = rule.match.paths.map(value => value.trim()).filter(value => value.length > 0)
+  const agents = rule.match.agents.map(value => value.trim()).filter(value => value.length > 0)
+  if (tools.length > 0) parts.push(t('policy.summary.tools', { value: tools.join(', ') }))
+  if (effects.length > 0) {
+    parts.push(t('policy.summary.effects', { value: effects.map(effect => effectLabel(effect, t)).join(', ') }))
+  }
+  if (paths.length > 0) parts.push(t('policy.summary.paths', { value: paths.join(', ') }))
+  if (agents.length > 0) parts.push(t('policy.summary.agents', { value: agents.join(', ') }))
+  return parts.length === 0 ? t('policy.summary.none') : parts.join(' · ')
+}
+
+export type PolicyEditorMode = 'form' | 'json'
+
+export interface InitialPolicyEditorState {
+  readonly mode: PolicyEditorMode
+  readonly form: PolicyFormState | null
+  readonly text: string
+  readonly firstRunDraft: boolean
+  readonly baseline: string
+}
+
+/**
+ * Initial shared editor state for the visual policy editor and JSON fallback:
+ * a valid loaded policy or the first-run deny-by-default draft opens in form
+ * mode, while an unreadable/invalid policy stays in the JSON editor.
+ */
+export function initialPolicyEditorState(
+  view: Pick<PolicyView, 'text' | 'policy' | 'error'>,
+  tenantId: string,
+): InitialPolicyEditorState {
+  const initialText = initialPolicyEditorText(view, tenantId)
+  if (view.policy !== null) {
+    const form = policyFormFromPolicy(view.policy)
+    const tenant = tenantId.trim().length > 0 ? tenantId : view.policy.tenantId
+    const text = policyJsonFromForm(form, tenant)
+    return { mode: 'form', form, text, firstRunDraft: false, baseline: text }
+  }
+  const firstRunDraft = view.text === null
+    && view.policy === null
+    && (view.error === null || view.error.code === 'policy.read_failed')
+    && initialText.trim().length > 0
+  if (firstRunDraft) {
+    const tenant = tenantId.trim().length > 0 ? tenantId : 'personal'
+    return {
+      mode: 'form',
+      form: {
+        tenantId: tenant,
+        defaultAction: 'deny',
+        rules: [],
+        sessionProfiles: [],
+      },
+      text: initialText,
+      firstRunDraft: true,
+      baseline: initialText,
+    }
+  }
+  return { mode: 'json', form: null, text: initialText, firstRunDraft: false, baseline: initialText }
 }
 
 /** Remaining uses of a grant, preferring the host-computed snapshot value. */
