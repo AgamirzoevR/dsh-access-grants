@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
 import {
@@ -455,6 +456,9 @@ test('AuditLog rotates the active log by size and continues the chain across sea
     assert.ok(statSync(file).size <= maxFileBytes);
     for (const name of sealedSegmentNames(root)) {
       assert.ok(statSync(path.join(root, name)).size <= maxFileBytes, name);
+      if (process.platform !== 'win32') {
+        assert.equal(statSync(path.join(root, name)).mode & 0o777, 0o600, name);
+      }
     }
 
     const lines = allAuditLines(root);
@@ -526,6 +530,94 @@ test('AuditLog recovers the chain head from the last sealed segment when the act
     assert.equal(verifiedAfterMissing.lastSeq, 3);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('AuditLog restarts with sealed segments and a non-empty active file', () => {
+  const root = tempRoot();
+  try {
+    const file = path.join(root, 'audit.jsonl');
+    const maxFileBytes = MAX_AUDIT_FILE_BYTES;
+    const audit = new AuditLog({ filePath: file, maxFileBytes, retentionSegments: 5, now: () => 10 });
+    for (let index = 0; index < 3; index += 1) {
+      assert.deepEqual(audit.append(paddedEvent(`restart-${String(index)}`)), { ok: true });
+    }
+    assert.deepEqual(sealedSegmentNames(root), ['audit-000001.jsonl', 'audit-000002.jsonl']);
+    const activeLines = jsonlLines(file);
+    assert.equal(activeLines.length, 1);
+    const activeHead = JSON.parse(activeLines[0]).chain;
+
+    const restarted = new AuditLog({ filePath: file, maxFileBytes, retentionSegments: 5, now: () => 20 });
+    assert.deepEqual(
+      restarted.append({ type: 'policy_loaded', code: 'policy_loaded', source: 'initial' }),
+      { ok: true },
+    );
+    const linesAfterRestart = jsonlLines(file);
+    assert.equal(linesAfterRestart.length, 2);
+    const continued = JSON.parse(linesAfterRestart[1]);
+    assert.equal(continued.chain.seq, 4);
+    assert.equal(continued.chain.prevHash, activeHead.hash);
+    const verified = verifyAuditLines(allAuditLines(root));
+    assert.equal(verified.status, 'valid');
+    assert.equal(verified.chainedRecords, 4);
+    assert.equal(verified.lastSeq, 4);
+    assert.equal(restarted.lastError(), null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('AuditLog detects chain breaks and legacy records across sealed segment boundaries', () => {
+  {
+    const root = tempRoot();
+    try {
+      const file = path.join(root, 'audit.jsonl');
+      const maxFileBytes = MAX_AUDIT_FILE_BYTES;
+      const audit = new AuditLog({ filePath: file, maxFileBytes, retentionSegments: 5, now: () => 10 });
+      for (let index = 0; index < 4; index += 1) {
+        assert.deepEqual(audit.append(paddedEvent(`gap-${String(index)}`)), { ok: true });
+      }
+      assert.deepEqual(sealedSegmentNames(root), [
+        'audit-000001.jsonl',
+        'audit-000002.jsonl',
+        'audit-000003.jsonl',
+      ]);
+      unlinkSync(path.join(root, 'audit-000002.jsonl'));
+      const restarted = new AuditLog({ filePath: file, maxFileBytes, retentionSegments: 5, now: () => 20 });
+      const read = restarted.readRecent(10);
+      assert.equal(read.ok, false);
+      assert.match(read.error, /chain|seq_mismatch|broken/i);
+      assert.match(restarted.lastError() ?? '', /chain|seq_mismatch|broken/i);
+      const appended = restarted.append({ type: 'decision', code: 'rule_allow' });
+      assert.equal(appended.ok, false);
+      assert.match(appended.error, /chain|seq_mismatch|broken/i);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  {
+    const root = tempRoot();
+    try {
+      const file = path.join(root, 'audit.jsonl');
+      const maxFileBytes = MAX_AUDIT_FILE_BYTES;
+      const audit = new AuditLog({ filePath: file, maxFileBytes, retentionSegments: 5, now: () => 10 });
+      for (let index = 0; index < 3; index += 1) {
+        assert.deepEqual(audit.append(paddedEvent(`legacy-boundary-${String(index)}`)), { ok: true });
+      }
+      assert.deepEqual(sealedSegmentNames(root), ['audit-000001.jsonl', 'audit-000002.jsonl']);
+      writeFileSync(path.join(root, 'audit-000002.jsonl'), '{"type":"decision","at":2}\n', 'utf8');
+      const restarted = new AuditLog({ filePath: file, maxFileBytes, retentionSegments: 5, now: () => 20 });
+      const read = restarted.readRecent(10);
+      assert.equal(read.ok, false);
+      assert.match(read.error, /legacy_after_chain|chain/i);
+      assert.match(restarted.lastError() ?? '', /legacy_after_chain|chain/i);
+      const appended = restarted.append({ type: 'decision', code: 'rule_allow' });
+      assert.equal(appended.ok, false);
+      assert.match(appended.error, /legacy_after_chain|chain/i);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 });
 
@@ -656,7 +748,6 @@ test('AuditLog rejects directory, symlink and unexpected audit segment entries',
         mkdirSync(path.join(root, 'audit-000001.jsonl'));
       },
       pattern: /segment|regular|directory/i,
-      expectActiveCreated: false,
     },
     {
       name: 'unexpected short segment name',
@@ -664,7 +755,6 @@ test('AuditLog rejects directory, symlink and unexpected audit segment entries',
         writeFileSync(path.join(root, 'audit-1.jsonl'), '{"type":"decision","at":1}\n', 'utf8');
       },
       pattern: /unexpected|segment/i,
-      expectActiveCreated: false,
     },
     {
       name: 'non-canonical padded segment name',
@@ -672,7 +762,6 @@ test('AuditLog rejects directory, symlink and unexpected audit segment entries',
         writeFileSync(path.join(root, 'audit-0000001.jsonl'), '{"type":"decision","at":1}\n', 'utf8');
       },
       pattern: /unexpected|segment/i,
-      expectActiveCreated: false,
     },
   ];
   for (const scenario of scenarios) {
@@ -688,7 +777,6 @@ test('AuditLog rejects directory, symlink and unexpected audit segment entries',
       assert.match(appended.error, scenario.pattern, scenario.name);
       assert.match(audit.lastError() ?? '', scenario.pattern, scenario.name);
       assert.equal(readFileSync(file, 'utf8'), legacy, `${scenario.name}: active log must stay untouched`);
-      if (scenario.expectActiveCreated) assert.equal(existsSync(file), true);
       const read = audit.readRecent(10);
       assert.equal(read.ok, false, scenario.name);
       assert.match(read.error, scenario.pattern, scenario.name);
@@ -720,6 +808,50 @@ test('AuditLog rejects directory, symlink and unexpected audit segment entries',
     assert.match(read.error, /segment|symlink|regular/i);
     assert.equal(readFileSync(target, 'utf8'), '{"type":"decision","at":1}\n');
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('AuditLog retention fails closed when deleting an old sealed segment fails', () => {
+  if (process.platform !== 'win32') return;
+  const root = tempRoot();
+  const segment = path.join(root, 'audit-000001.jsonl');
+  let aclApplied = false;
+  try {
+    const file = path.join(root, 'audit.jsonl');
+    const maxFileBytes = MAX_AUDIT_FILE_BYTES;
+    const audit = new AuditLog({ filePath: file, maxFileBytes, retentionSegments: 1, now: () => 10 });
+    assert.deepEqual(audit.append(paddedEvent('unlink-one')), { ok: true });
+    assert.deepEqual(audit.append(paddedEvent('unlink-two')), { ok: true });
+    assert.deepEqual(sealedSegmentNames(root), ['audit-000001.jsonl']);
+    const activeBefore = readFileSync(file);
+    try {
+      execFileSync('icacls', [segment, '/deny', '*S-1-1-0:(D)'], { stdio: 'ignore' });
+      aclApplied = true;
+    } catch {
+      return;
+    }
+
+    const failure = audit.append(paddedEvent('unlink-three'));
+    assert.equal(failure.ok, false);
+    assert.match(failure.error, /retention failed to remove|retention/i);
+    assert.match(audit.lastError() ?? '', /retention failed to remove|retention/i);
+    assert.equal(existsSync(file), false);
+    const rotated = path.join(root, 'audit-000002.jsonl');
+    assert.deepEqual(readFileSync(rotated), activeBefore);
+    assert.equal(existsSync(segment), true);
+    const retry = audit.append(paddedEvent('unlink-four'));
+    assert.equal(retry.ok, false);
+    assert.match(retry.error, /retention|audit/i);
+    assert.deepEqual(readFileSync(rotated), activeBefore);
+  } finally {
+    if (aclApplied) {
+      try {
+        execFileSync('icacls', [segment, '/remove:d', '*S-1-1-0'], { stdio: 'ignore' });
+      } catch {
+        // Best effort cleanup; rmSync force below removes the temporary directory.
+      }
+    }
     rmSync(root, { recursive: true, force: true });
   }
 });
