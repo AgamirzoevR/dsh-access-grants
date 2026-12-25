@@ -3,7 +3,11 @@
  *
  * Writes never use the DSH plugin-record API and never throw to callers: every
  * failure is captured in `lastError()` so the runtime can fail closed while the
- * host process keeps running. Secret-looking keys are redacted recursively.
+ * host process keeps running. Secret-looking keys are redacted recursively
+ * before the event is canonicalized, hashed and written with a `chain`
+ * envelope (`seq`, `prevHash`, `hash`). Existing legacy lines without `chain`
+ * remain readable as an unverified prefix; once corruption or a write failure
+ * is detected, further appends are rejected without touching the file.
  */
 
 import {
@@ -18,6 +22,13 @@ import {
 import path from 'node:path'
 import type { LoggerLike } from '../dsh-types.ts'
 import { writeAllSync } from './atomic-file.ts'
+import {
+  AUDIT_CHAIN_GENESIS,
+  canonicalAuditEvent,
+  computeAuditChainHash,
+  verifyAuditLines,
+} from './audit-chain.ts'
+import type { AuditChainBreak, AuditChainMeta, AuditVerificationResult } from './audit-chain.ts'
 import { decodeUtf8Strict, readRegularFileSync } from './file-safety.ts'
 import { errorCodeOf } from './validation.ts'
 
@@ -25,6 +36,23 @@ const SECRET_KEY_PATTERN = /(?:password|passwd|secret|token|api[_-]?key|authoriz
 const MAX_STRING_LENGTH = 2000
 const MAX_DEPTH = 8
 const MAX_AUDIT_BYTES = 16 * 1024 * 1024
+
+interface AuditChainHead {
+  readonly seq: number
+  readonly hash: string
+}
+
+type AuditHeadLoadResult =
+  | { readonly ok: true; readonly head: AuditChainHead | null }
+  | { readonly ok: false; readonly error: string }
+
+type AuditLinesReadResult =
+  | {
+    readonly ok: true
+    readonly lines: readonly string[]
+    readonly verified: AuditVerificationResult
+  }
+  | { readonly ok: false; readonly error: string }
 
 export interface AuditLogOptions {
   readonly filePath: string
@@ -89,11 +117,30 @@ export function redactAuditValue(value: unknown): unknown {
   return redactValue(value, 0)
 }
 
+function headFromVerification(result: AuditVerificationResult): AuditChainHead | null {
+  if (result.chainedRecords > 0 && result.lastSeq !== null && result.headHash !== null) {
+    return { seq: result.lastSeq, hash: result.headHash }
+  }
+  return null
+}
+
+function chainBrokenMessage(firstBroken: AuditChainBreak | undefined): string {
+  if (firstBroken === undefined) return 'access-grants audit: log chain verification failed'
+  if (firstBroken.reason === 'invalid_json') {
+    return `access-grants audit: log contains a corrupt JSON line at line ${String(firstBroken.line)}`
+  }
+  const seqPart = firstBroken.seq === null ? '' : ` (seq ${String(firstBroken.seq)})`
+  return `access-grants audit: log chain verification failed at line ${String(firstBroken.line)}${seqPart}: ${firstBroken.reason}`
+}
+
 export class AuditLog {
   private readonly filePath: string
   private readonly now: () => number
   private readonly logger: LoggerLike | undefined
   private lastErrorMessage: string | null = null
+  private headLoaded = false
+  private head: AuditChainHead | null = null
+  private blockedError: string | null = null
 
   constructor(options: AuditLogOptions) {
     this.filePath = path.resolve(options.filePath)
@@ -112,6 +159,7 @@ export class AuditLog {
   /** Append one event as a single JSONL record; failures are reported, never thrown. */
   append(event: Readonly<Record<string, unknown>>): AuditAppendResult {
     try {
+      if (this.blockedError !== null) return this.fail(this.blockedError)
       if (typeof event !== 'object' || event === null || Array.isArray(event)) {
         return this.fail('access-grants audit: event must be an object')
       }
@@ -119,19 +167,39 @@ export class AuditLog {
       const candidateAt = typeof rawAt === 'number' && Number.isFinite(rawAt) && rawAt >= 0 ? rawAt : this.now()
       const at = typeof candidateAt === 'number' && Number.isFinite(candidateAt) && candidateAt >= 0 ? candidateAt : 0
       const redacted = redactValue({ ...event, at }, 0)
-      const line = JSON.stringify(redacted)
-      if (typeof line !== 'string' || line.includes('\n')) {
+      if (typeof redacted !== 'object' || redacted === null || Array.isArray(redacted)) {
+        return this.fail('access-grants audit: event is not serializable as one JSON line')
+      }
+      const redactedRecord = redacted as Record<string, unknown>
+      // The plugin owns the chain envelope; ignore any caller-supplied chain.
+      if (Object.hasOwn(redactedRecord, 'chain')) delete redactedRecord.chain
+      let canonical: string
+      try {
+        canonical = canonicalAuditEvent(redactedRecord)
+      } catch {
         return this.fail('access-grants audit: event is not serializable as one JSON line')
       }
       const directory = path.dirname(this.filePath)
       const directoryError = ensureAuditDirectory(directory)
       if (directoryError !== null) {
-        return this.fail(`access-grants audit: ${directoryError}`)
+        return this.blockedFail(`access-grants audit: ${directoryError}`)
       }
+      const loaded = this.loadHead()
+      if (!loaded.ok) return this.blockedFail(loaded.error)
+
+      const seq = loaded.head === null ? 1 : loaded.head.seq + 1
+      const prevHash = loaded.head === null ? AUDIT_CHAIN_GENESIS : loaded.head.hash
+      const hash = computeAuditChainHash(seq, prevHash, canonical)
+      const chain: AuditChainMeta = { seq, prevHash, hash }
+      const line = JSON.stringify({ ...redactedRecord, chain })
+      if (typeof line !== 'string' || line.includes('\n')) {
+        return this.fail('access-grants audit: event is not serializable as one JSON line')
+      }
+
       try {
         const existing = lstatSync(this.filePath)
         if (existing.isSymbolicLink() || !existing.isFile()) {
-          return this.fail('access-grants audit: log path must be a regular file, not a symlink or directory')
+          return this.blockedFail('access-grants audit: log path must be a regular file, not a symlink or directory')
         }
       } catch (error: unknown) {
         if (errorCodeOf(error) !== 'ENOENT') throw error
@@ -143,14 +211,14 @@ export class AuditLog {
         fd = openSync(this.filePath, flags, 0o600)
       } catch (error: unknown) {
         if (errorCodeOf(error) === 'ELOOP') {
-          return this.fail('access-grants audit: log path must be a regular file, not a symlink or directory')
+          return this.blockedFail('access-grants audit: log path must be a regular file, not a symlink or directory')
         }
         throw error
       }
       try {
         const info = fstatSync(fd)
         if (!info.isFile()) {
-          return this.fail('access-grants audit: log path must be a regular file, not a symlink or directory')
+          return this.blockedFail('access-grants audit: log path must be a regular file, not a symlink or directory')
         }
         writeAllSync(fd, `${line}\n`)
       } finally {
@@ -161,11 +229,13 @@ export class AuditLog {
       } catch {
         // Best effort on platforms without POSIX mode bits.
       }
+      this.head = { seq, hash }
+      this.headLoaded = true
       this.lastErrorMessage = null
       return { ok: true }
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error)
-      return this.fail(`access-grants audit: write failed: ${message}`)
+      return this.blockedFail(`access-grants audit: write failed: ${message}`)
     }
   }
 
@@ -179,46 +249,87 @@ export class AuditLog {
       try {
         const directoryInfo = lstatSync(directory)
         if (directoryInfo.isSymbolicLink() || !directoryInfo.isDirectory()) {
-          return { ok: false, error: 'access-grants audit: directory must be a regular directory, not a symlink' }
+          return this.readFailure('access-grants audit: directory must be a regular directory, not a symlink')
         }
       } catch (error: unknown) {
         if (errorCodeOf(error) !== 'ENOENT') {
-          return { ok: false, error: `access-grants audit: unable to inspect directory: ${error instanceof Error ? error.message : String(error)}` }
+          const message = `access-grants audit: unable to inspect directory: ${error instanceof Error ? error.message : String(error)}`
+          return this.readFailure(message)
         }
+        this.head = null
+        this.headLoaded = true
         return { ok: true, entries: [] }
       }
-      const loaded = readRegularFileSync(this.filePath, MAX_AUDIT_BYTES)
-      if (!loaded.ok) {
-        if (loaded.code === 'not_found') return { ok: true, entries: [] }
-        if (loaded.code === 'symlink') {
-          return { ok: false, error: 'access-grants audit: log path must not be a symlink' }
-        }
-        if (loaded.code === 'not_file') {
-          return { ok: false, error: 'access-grants audit: log path is not a regular file' }
-        }
-        if (loaded.code === 'too_large') {
-          return { ok: false, error: 'access-grants audit: log file is too large' }
-        }
-        return { ok: false, error: `access-grants audit: read failed: ${loaded.message}` }
-      }
-      const text = decodeUtf8Strict(loaded.buffer)
-      if (text === null) {
-        return { ok: false, error: 'access-grants audit: log file is not valid UTF-8' }
-      }
-      const lines = text.split('\n').filter(line => line.length > 0)
+      const loaded = this.readVerifiedLines()
+      if (!loaded.ok) return this.readFailure(loaded.error)
       const parsed: unknown[] = []
-      for (const line of lines) {
+      for (const line of loaded.lines) {
         try {
           parsed.push(JSON.parse(line))
         } catch {
-          return { ok: false, error: 'access-grants audit: log contains a corrupt JSON line' }
+          return this.readFailure('access-grants audit: log contains a corrupt JSON line')
         }
       }
+      this.head = headFromVerification(loaded.verified)
+      this.headLoaded = true
       return { ok: true, entries: parsed.slice(-limit) }
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error)
-      return { ok: false, error: `access-grants audit: read failed: ${message}` }
+      return this.readFailure(`access-grants audit: read failed: ${message}`)
     }
+  }
+
+  /** Lazily load and verify the active log head; legacy-only logs start a new chain. */
+  private loadHead(): AuditHeadLoadResult {
+    if (this.headLoaded) return { ok: true, head: this.head }
+    const loaded = this.readVerifiedLines()
+    if (!loaded.ok) return { ok: false, error: loaded.error }
+    this.head = headFromVerification(loaded.verified)
+    this.headLoaded = true
+    return { ok: true, head: this.head }
+  }
+
+  /** Read, decode and verify JSONL lines; missing files verify as empty. */
+  private readVerifiedLines(): AuditLinesReadResult {
+    const loaded = readRegularFileSync(this.filePath, MAX_AUDIT_BYTES)
+    if (!loaded.ok) {
+      if (loaded.code === 'not_found') {
+        return { ok: true, lines: [], verified: verifyAuditLines([]) }
+      }
+      if (loaded.code === 'symlink' || loaded.code === 'not_file') {
+        return { ok: false, error: 'access-grants audit: log path must be a regular file, not a symlink or directory' }
+      }
+      if (loaded.code === 'too_large') {
+        return { ok: false, error: 'access-grants audit: log file is too large' }
+      }
+      return { ok: false, error: `access-grants audit: read failed: ${loaded.message}` }
+    }
+    const text = decodeUtf8Strict(loaded.buffer)
+    if (text === null) {
+      return { ok: false, error: 'access-grants audit: log file is not valid UTF-8' }
+    }
+    const lines = text.split('\n').filter(line => line.length > 0)
+    const verified = verifyAuditLines(lines)
+    if (verified.status === 'broken') {
+      return { ok: false, error: chainBrokenMessage(verified.firstBroken) }
+    }
+    return { ok: true, lines, verified }
+  }
+
+  private readFailure(error: string): AuditReadResult {
+    this.blockWrites(error)
+    this.lastErrorMessage = error
+    this.logger?.warn(error)
+    return { ok: false, error }
+  }
+
+  private blockWrites(error: string): void {
+    if (this.blockedError === null) this.blockedError = error
+  }
+
+  private blockedFail(message: string): AuditAppendResult {
+    this.blockWrites(message)
+    return this.fail(message)
   }
 
   private fail(message: string): AuditAppendResult {
