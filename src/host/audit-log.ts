@@ -457,7 +457,7 @@ export class AuditLog {
       }
       this.head = headFromVerification(loaded.verified)
       this.headLoaded = true
-      return { ok: true, entries: parsed.slice(-limit) }
+      return { ok: true, entries: parsed }
     } catch (error: unknown) {
       return this.readFailure(`access-grants audit: read failed: ${messageOf(error)}`)
     }
@@ -629,8 +629,14 @@ export class AuditLog {
         allowPrunedPrefix = false
       }
       if (keepLines > 0 && lines.length > 0) {
-        recentLines.push(...lines)
-        if (recentLines.length > keepLines) recentLines.splice(0, recentLines.length - keepLines)
+        if (lines.length >= keepLines) {
+          recentLines.length = 0
+          for (const line of lines.slice(lines.length - keepLines)) recentLines.push(line)
+        } else {
+          const overflow = recentLines.length + lines.length - keepLines
+          if (overflow > 0) recentLines.splice(0, overflow)
+          for (const line of lines) recentLines.push(line)
+        }
       }
       return { ok: true }
     }

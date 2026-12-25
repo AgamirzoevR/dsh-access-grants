@@ -805,6 +805,25 @@ test('AuditLog enforces per-segment and total read limits', () => {
   }
 });
 
+test('AuditLog readRecent handles many short log lines without argument overflow', () => {
+  const root = tempRoot();
+  try {
+    const file = path.join(root, 'audit.jsonl');
+    const lineCount = 150_000;
+    writeFileSync(file, `${Array.from({ length: lineCount }, () => '{"type":"decision","at":1}').join('\n')}\n`, 'utf8');
+    const audit = new AuditLog({ filePath: file, now: () => 10 });
+    const recent = audit.readRecent(3);
+    assert.equal(recent.ok, true);
+    assert.equal(recent.entries.length, 3);
+    assert.equal(recent.entries[0].type, 'decision');
+    assert.equal(audit.lastError(), null);
+    assert.equal(audit.append({ type: 'decision', code: 'rule_allow', action: 'allow' }).ok, true);
+    assert.equal(jsonlLines(file).length, lineCount + 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('AuditLog refreshes its head from a valid prefix or empty file on readRecent', () => {
   const root = tempRoot();
   try {
