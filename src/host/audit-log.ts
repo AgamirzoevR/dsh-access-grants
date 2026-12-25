@@ -46,6 +46,14 @@ type AuditHeadLoadResult =
   | { readonly ok: true; readonly head: AuditChainHead | null }
   | { readonly ok: false; readonly error: string }
 
+type AuditLinesReadResult =
+  | {
+    readonly ok: true
+    readonly lines: readonly string[]
+    readonly verified: AuditVerificationResult
+  }
+  | { readonly ok: false; readonly error: string }
+
 export interface AuditLogOptions {
   readonly filePath: string
   readonly now?: () => number
@@ -252,43 +260,17 @@ export class AuditLog {
         this.headLoaded = true
         return { ok: true, entries: [] }
       }
-      const loaded = readRegularFileSync(this.filePath, MAX_AUDIT_BYTES)
-      if (!loaded.ok) {
-        if (loaded.code === 'not_found') {
-          this.head = null
-          this.headLoaded = true
-          return { ok: true, entries: [] }
-        }
-        let error: string
-        if (loaded.code === 'symlink') {
-          error = 'access-grants audit: log path must not be a symlink'
-        } else if (loaded.code === 'not_file') {
-          error = 'access-grants audit: log path is not a regular file'
-        } else if (loaded.code === 'too_large') {
-          error = 'access-grants audit: log file is too large'
-        } else {
-          error = `access-grants audit: read failed: ${loaded.message}`
-        }
-        return this.readFailure(error)
-      }
-      const text = decodeUtf8Strict(loaded.buffer)
-      if (text === null) {
-        return this.readFailure('access-grants audit: log file is not valid UTF-8')
-      }
-      const lines = text.split('\n').filter(line => line.length > 0)
-      const verified = verifyAuditLines(lines)
-      if (verified.status === 'broken') {
-        return this.readFailure(chainBrokenMessage(verified.firstBroken))
-      }
+      const loaded = this.readVerifiedLines()
+      if (!loaded.ok) return this.readFailure(loaded.error)
       const parsed: unknown[] = []
-      for (const line of lines) {
+      for (const line of loaded.lines) {
         try {
           parsed.push(JSON.parse(line))
         } catch {
           return this.readFailure('access-grants audit: log contains a corrupt JSON line')
         }
       }
-      this.head = headFromVerification(verified)
+      this.head = headFromVerification(loaded.verified)
       this.headLoaded = true
       return { ok: true, entries: parsed.slice(-limit) }
     } catch (error: unknown) {
@@ -300,12 +282,19 @@ export class AuditLog {
   /** Lazily load and verify the active log head; legacy-only logs start a new chain. */
   private loadHead(): AuditHeadLoadResult {
     if (this.headLoaded) return { ok: true, head: this.head }
+    const loaded = this.readVerifiedLines()
+    if (!loaded.ok) return { ok: false, error: loaded.error }
+    this.head = headFromVerification(loaded.verified)
+    this.headLoaded = true
+    return { ok: true, head: this.head }
+  }
+
+  /** Read, decode and verify JSONL lines; missing files verify as empty. */
+  private readVerifiedLines(): AuditLinesReadResult {
     const loaded = readRegularFileSync(this.filePath, MAX_AUDIT_BYTES)
     if (!loaded.ok) {
       if (loaded.code === 'not_found') {
-        this.head = null
-        this.headLoaded = true
-        return { ok: true, head: null }
+        return { ok: true, lines: [], verified: verifyAuditLines([]) }
       }
       if (loaded.code === 'symlink' || loaded.code === 'not_file') {
         return { ok: false, error: 'access-grants audit: log path must be a regular file, not a symlink or directory' }
@@ -324,9 +313,7 @@ export class AuditLog {
     if (verified.status === 'broken') {
       return { ok: false, error: chainBrokenMessage(verified.firstBroken) }
     }
-    this.head = headFromVerification(verified)
-    this.headLoaded = true
-    return { ok: true, head: this.head }
+    return { ok: true, lines, verified }
   }
 
   private readFailure(error: string): AuditReadResult {
