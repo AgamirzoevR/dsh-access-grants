@@ -4,6 +4,12 @@ import path from 'node:path';
 import os from 'node:os';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, statSync, symlinkSync, lstatSync, existsSync } from 'node:fs';
 import { AuditLog } from '../src/host/audit-log.ts';
+import {
+  AUDIT_CHAIN_GENESIS,
+  canonicalAuditEvent,
+  computeAuditChainHash,
+  verifyAuditLines,
+} from '../src/host/audit-chain.ts';
 
 function tempRoot() {
   return mkdtempSync(path.join(os.tmpdir(), 'dsh-grants-audit-'));
@@ -45,13 +51,40 @@ test('AuditLog appends redacted JSONL events with stable machine codes', () => {
     assert.equal(entry.list[1], 'ok');
     assert.ok(entry.long.length < 3000);
     assert.equal(audit.lastError(), null);
+    assert.deepEqual(Object.keys(entry.chain).sort(), ['hash', 'prevHash', 'seq']);
+    assert.equal(entry.chain.seq, 1);
+    assert.equal(entry.chain.prevHash, AUDIT_CHAIN_GENESIS);
+    assert.match(entry.chain.hash, /^[0-9a-f]{64}$/);
+    const { chain: firstChain, ...firstEvent } = entry;
+    assert.equal(
+      firstChain.hash,
+      computeAuditChainHash(1, AUDIT_CHAIN_GENESIS, canonicalAuditEvent(firstEvent)),
+    );
+    assert.equal(verifyAuditLines(lines).status, 'valid');
 
     audit.append({ type: 'decision', code: 'rule_allow', action: 'allow' });
-    assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 2);
+    const secondLines = readFileSync(file, 'utf8').trim().split('\n');
+    assert.equal(secondLines.length, 2);
+    const secondEntry = JSON.parse(secondLines[1]);
+    assert.equal(secondEntry.chain.seq, 2);
+    assert.equal(secondEntry.chain.prevHash, firstChain.hash);
+    const { chain: secondChain, ...secondEvent } = secondEntry;
+    assert.equal(
+      secondChain.hash,
+      computeAuditChainHash(2, firstChain.hash, canonicalAuditEvent(secondEvent)),
+    );
+    const verified = verifyAuditLines(secondLines);
+    assert.equal(verified.status, 'valid');
+    assert.equal(verified.chainedRecords, 2);
+    assert.equal(verified.lastSeq, 2);
+    assert.equal(verified.headHash, secondChain.hash);
     const recent = audit.readRecent(1);
     assert.equal(recent.ok, true);
     assert.equal(recent.entries.length, 1);
     assert.equal(recent.entries[0].type, 'decision');
+    assert.equal(recent.entries[0].chain.seq, 2);
+    assert.equal(recent.entries[0].chain.hash, secondChain.hash);
+    assert.equal(audit.lastError(), null);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -66,6 +99,10 @@ test('AuditLog failures are reported without throwing and never hide the previou
     const result = audit.append({ type: 'policy_error', code: 'policy.invalid_json' });
     assert.equal(result.ok, false);
     assert.match(result.error, /audit/i);
+    assert.match(audit.lastError() ?? '', /audit/i);
+    const repeated = audit.append({ type: 'policy_error', code: 'policy.invalid_json' });
+    assert.equal(repeated.ok, false);
+    assert.match(repeated.error, /audit/i);
     assert.match(audit.lastError() ?? '', /audit/i);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -173,6 +210,155 @@ test('AuditLog redacts cyclic objects and deep structures without throwing', () 
     const entry = JSON.parse(readFileSync(file, 'utf8').trim());
     assert.equal(entry.type, 'decision');
     assert.equal(typeof entry.self, 'object');
+    assert.equal(entry.chain.seq, 1);
+    assert.equal(verifyAuditLines([JSON.stringify(entry)]).status, 'valid');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('AuditLog continues the chain after a legacy prefix and across instances', () => {
+  const root = tempRoot();
+  try {
+    const file = path.join(root, 'audit.jsonl');
+    writeFileSync(
+      file,
+      '{"type":"decision","at":1,"action":"allow"}\n{"type":"policy_loaded","at":2}\n',
+      'utf8',
+    );
+    const first = new AuditLog({ filePath: file, now: () => 100 });
+    assert.deepEqual(first.append({ type: 'grant_issued', code: 'grant_issued', grantId: 'g-1' }), { ok: true });
+
+    const linesAfterFirst = readFileSync(file, 'utf8').trim().split('\n');
+    assert.equal(linesAfterFirst.length, 3);
+    const chainedFirst = JSON.parse(linesAfterFirst[2]);
+    assert.equal(chainedFirst.chain.seq, 1);
+    assert.equal(chainedFirst.chain.prevHash, AUDIT_CHAIN_GENESIS);
+    const verifiedFirst = verifyAuditLines(linesAfterFirst);
+    assert.equal(verifiedFirst.status, 'valid');
+    assert.equal(verifiedFirst.legacyRecords, 2);
+    assert.equal(verifiedFirst.chainedRecords, 1);
+    assert.equal(verifiedFirst.firstSeq, 1);
+    assert.equal(verifiedFirst.lastSeq, 1);
+    assert.equal(verifiedFirst.headHash, chainedFirst.chain.hash);
+
+    const recent = first.readRecent(10);
+    assert.equal(recent.ok, true);
+    assert.equal(recent.entries.length, 3);
+    assert.equal(Object.hasOwn(recent.entries[0], 'chain'), false);
+    assert.equal(recent.entries[2].chain.seq, 1);
+
+    const second = new AuditLog({ filePath: file, now: () => 200 });
+    assert.deepEqual(second.append({ type: 'decision', code: 'rule_allow', action: 'allow' }), { ok: true });
+    const linesAfterSecond = readFileSync(file, 'utf8').trim().split('\n');
+    assert.equal(linesAfterSecond.length, 4);
+    const chainedSecond = JSON.parse(linesAfterSecond[3]);
+    assert.equal(chainedSecond.chain.seq, 2);
+    assert.equal(chainedSecond.chain.prevHash, chainedFirst.chain.hash);
+    const verifiedSecond = verifyAuditLines(linesAfterSecond);
+    assert.equal(verifiedSecond.status, 'valid');
+    assert.equal(verifiedSecond.legacyRecords, 2);
+    assert.equal(verifiedSecond.chainedRecords, 2);
+    assert.equal(verifiedSecond.firstSeq, 1);
+    assert.equal(verifiedSecond.lastSeq, 2);
+    assert.equal(verifiedSecond.headHash, chainedSecond.chain.hash);
+
+    const latest = second.readRecent(1);
+    assert.equal(latest.ok, true);
+    assert.equal(latest.entries[0].chain.seq, 2);
+    assert.equal(latest.entries[0].chain.hash, chainedSecond.chain.hash);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('AuditLog fails closed without appending to corrupted or non-chain files', () => {
+  const cases = [
+    {
+      name: 'tampered event field',
+      setup(file) {
+        const audit = new AuditLog({ filePath: file, now: () => 10 });
+        assert.equal(audit.append({ type: 'decision', code: 'rule_allow', action: 'allow' }).ok, true);
+        assert.equal(audit.append({ type: 'decision', code: 'rule_deny', action: 'deny' }).ok, true);
+        const lines = readFileSync(file, 'utf8').trim().split('\n');
+        const first = JSON.parse(lines[0]);
+        first.action = 'deny';
+        lines[0] = JSON.stringify(first);
+        writeFileSync(file, `${lines.join('\n')}\n`, 'utf8');
+      },
+    },
+    {
+      name: 'corrupt JSON line',
+      setup(file) {
+        writeFileSync(file, '{"type":"decision","at":1}\nnot-json\n', 'utf8');
+      },
+    },
+    {
+      name: 'legacy record after chain',
+      setup(file) {
+        const audit = new AuditLog({ filePath: file, now: () => 10 });
+        assert.equal(audit.append({ type: 'decision', code: 'rule_allow', action: 'allow' }).ok, true);
+        writeFileSync(file, `${readFileSync(file, 'utf8')}{"type":"decision","at":2}\n`, 'utf8');
+      },
+    },
+    {
+      name: 'malformed chain envelope',
+      setup(file) {
+        writeFileSync(file, '{"type":"decision","at":1,"chain":null}\n', 'utf8');
+      },
+    },
+  ];
+
+  for (const scenario of cases) {
+    const root = tempRoot();
+    try {
+      const file = path.join(root, 'audit.jsonl');
+      scenario.setup(file);
+      const corruptBefore = readFileSync(file);
+      const audit = new AuditLog({ filePath: file, now: () => 999 });
+      const firstAttempt = audit.append({ type: 'decision', code: 'rule_allow', action: 'allow' });
+      assert.equal(firstAttempt.ok, false, scenario.name);
+      assert.match(firstAttempt.error, /audit/i, scenario.name);
+      assert.match(audit.lastError() ?? '', /audit/i, scenario.name);
+      assert.deepEqual(readFileSync(file), corruptBefore, `${scenario.name}: file must stay untouched`);
+      const secondAttempt = audit.append({ type: 'decision', code: 'rule_allow', action: 'allow' });
+      assert.equal(secondAttempt.ok, false, `${scenario.name}: repeated append must stay blocked`);
+      assert.match(secondAttempt.error, /audit/i, scenario.name);
+      assert.deepEqual(readFileSync(file), corruptBefore, `${scenario.name}: repeated append must not write`);
+      const read = audit.readRecent(10);
+      assert.equal(read.ok, false, scenario.name);
+      assert.match(read.error, /audit/i, scenario.name);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('AuditLog blocks later writes after readRecent detects tampering', () => {
+  const root = tempRoot();
+  try {
+    const file = path.join(root, 'audit.jsonl');
+    const audit = new AuditLog({ filePath: file, now: () => 10 });
+    assert.equal(audit.append({ type: 'decision', code: 'rule_allow', action: 'allow' }).ok, true);
+    assert.equal(audit.append({ type: 'decision', code: 'rule_deny', action: 'deny' }).ok, true);
+
+    const lines = readFileSync(file, 'utf8').trim().split('\n');
+    const first = JSON.parse(lines[0]);
+    first.code = 'rule_deny';
+    lines[0] = JSON.stringify(first);
+    writeFileSync(file, `${lines.join('\n')}\n`, 'utf8');
+    const tamperedBefore = readFileSync(file);
+
+    const read = audit.readRecent(10);
+    assert.equal(read.ok, false);
+    assert.match(read.error, /audit/i);
+    assert.match(read.error, /hash_mismatch|corrupt|chain/i);
+
+    const appended = audit.append({ type: 'decision', code: 'rule_allow', action: 'allow' });
+    assert.equal(appended.ok, false);
+    assert.match(appended.error, /audit/i);
+    assert.match(audit.lastError() ?? '', /audit/i);
+    assert.deepEqual(readFileSync(file), tamperedBefore);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
