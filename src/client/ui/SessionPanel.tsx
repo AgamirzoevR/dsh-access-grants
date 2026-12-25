@@ -26,6 +26,7 @@ import {
   type Translate,
 } from '../model.ts'
 import { Alert, IssueList } from './common.tsx'
+import { GrantIssueForm } from './GrantIssueForm.tsx'
 
 function GrantCard(props: {
   readonly grant: GrantView
@@ -344,6 +345,20 @@ export function SessionPanel(props: SessionPanelProps): ReactElement {
           />
         ))}
       </div>
+
+      {policy !== null
+        ? (
+          <div className="ag-section" data-access-grants="panel-grant-issue-section">
+            <GrantIssueForm
+              t={t}
+              client={client}
+              sessionId={sessionId}
+              policy={policy}
+              surface="panel"
+            />
+          </div>
+        )
+        : null}
 
       {policy !== null
         ? (

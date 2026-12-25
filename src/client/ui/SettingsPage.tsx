@@ -47,6 +47,7 @@ import {
 } from '../model.ts'
 import { policyFormFromPolicy, policyJsonFromForm, type PolicyFormState } from '../policy-form.ts'
 import { Alert, IssueList, useNow } from './common.tsx'
+import { GrantIssueForm } from './GrantIssueForm.tsx'
 import { PolicyBuilder } from './PolicyBuilder.tsx'
 
 const NOOP_SUBSCRIBE = (): (() => void) => () => {}
@@ -423,8 +424,9 @@ function GrantsCard(props: {
   readonly client: AccessGrantsClient
   readonly locale: 'en' | 'ru'
   readonly sessions: readonly SessionOption[]
+  readonly onChanged: () => void
 }): ReactElement {
-  const { t, client, locale, sessions } = props
+  const { t, client, locale, sessions, onChanged } = props
   const [selectedId, setSelectedId] = useState('')
   const [busyGrantId, setBusyGrantId] = useState<string | null>(null)
   const [actionError, setActionError] = useState<{ readonly code: string; readonly message: string } | null>(null)
@@ -441,6 +443,11 @@ function GrantsCard(props: {
 
   useEffect(() => {
     if (selectedId !== '') void client.refreshSession(selectedId)
+  }, [client, selectedId])
+
+  useEffect(() => {
+    if (selectedId === '') return
+    return client.subscribePolicy(() => { void client.refreshSession(selectedId) })
   }, [client, selectedId])
 
   const source = selectedId === '' ? EMPTY_SESSION_SOURCE : client.sessionSource(selectedId)
@@ -460,6 +467,7 @@ function GrantsCard(props: {
     try {
       const result = await client.revokeGrant(selectedId, grant.id)
       if (!result.ok) setActionError({ code: result.code, message: result.message })
+      else onChanged()
     } finally {
       setBusyGrantId(null)
     }
@@ -500,6 +508,15 @@ function GrantsCard(props: {
       {sessions.length === 0 ? <div className="ag-subtle">{t('settings.grants.noSessions')}</div> : null}
       {actionError === null ? null : <Alert kind="error">{errorText(actionError, t)}</Alert>}
       {state.error !== null ? <Alert kind="error">{errorText(state.error, t)}</Alert> : null}
+      <GrantIssueForm
+        t={t}
+        client={client}
+        sessionId={selectedId}
+        policy={snapshot?.policy.policy ?? null}
+        surface="settings"
+        disabled={selectedId === ''}
+        onIssued={() => { onChanged() }}
+      />
       {selectedId !== '' ? (
         <div className="ag-subtle">
           {t('settings.grants.showing', { count: grants.length, sessionId: selectedId })}
@@ -581,8 +598,9 @@ function AuditCard(props: {
   readonly t: Translate
   readonly client: AccessGrantsClient
   readonly locale: 'en' | 'ru'
+  readonly refreshKey: number
 }): ReactElement {
-  const { t, client, locale } = props
+  const { t, client, locale, refreshKey } = props
   const [entries, setEntries] = useState<readonly unknown[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<{ readonly code: string; readonly message: string } | null>(null)
@@ -601,7 +619,7 @@ function AuditCard(props: {
 
   useEffect(() => {
     void load()
-  }, [load])
+  }, [load, refreshKey])
 
   const rows = useMemo(() => entries ?? [], [entries])
   return (
@@ -682,6 +700,8 @@ function SettingsPageView(props: SettingsPageProps & { readonly sessions: readon
   const [baseline, setBaseline] = useState('')
   const [firstRunDraft, setFirstRunDraft] = useState(false)
   const [loadError, setLoadError] = useState<unknown>(null)
+  const [auditRefreshKey, setAuditRefreshKey] = useState(0)
+  const refreshAudit = useCallback(() => { setAuditRefreshKey(value => value + 1) }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -731,8 +751,8 @@ function SettingsPageView(props: SettingsPageProps & { readonly sessions: readon
         setFirstRunDraft={setFirstRunDraft}
         loadError={loadError}
       />
-      <GrantsCard t={t} client={client} locale={locale} sessions={sessions} />
-      <AuditCard t={t} client={client} locale={locale} />
+      <GrantsCard t={t} client={client} locale={locale} sessions={sessions} onChanged={refreshAudit} />
+      <AuditCard t={t} client={client} locale={locale} refreshKey={auditRefreshKey} />
     </section>
   )
 }

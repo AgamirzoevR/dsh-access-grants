@@ -28,3 +28,14 @@ test('policy editor controls use DSH tokens, focus rings and invalid-field styli
   const checkbox = /\.ag-checkbox input\s*\{([^}]*)\}/.exec(STYLES)?.[1] ?? '';
   assert.match(checkbox, /accent-color:\s*var\(--dsw-alias-brand-primary/);
 });
+
+test('grant issue form styles use DSH tokens and disabled state', () => {
+  const form = /\.ag-grant-issue\s*\{([^}]*)\}/.exec(STYLES)?.[1] ?? '';
+  assert.match(form, /border:\s*1px solid var\(--dsw-alias-border-l1/);
+  assert.match(form, /background:\s*var\(--dsw-alias-bg-layer-1/);
+  assert.match(form, /border-radius:\s*8px/);
+  const disabled = /\.ag-grant-issue--disabled\s*\{([^}]*)\}/.exec(STYLES)?.[1] ?? '';
+  assert.match(disabled, /opacity:\s*0\.6/);
+  assert.match(STYLES, /\.ag-input:focus-visible/);
+  assert.match(STYLES, /\.ag-textarea:focus-visible/);
+});

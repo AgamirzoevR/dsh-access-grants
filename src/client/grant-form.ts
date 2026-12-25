@@ -49,7 +49,7 @@ export interface GrantIssueDraft {
   readonly pathsText: string
 }
 
-export interface GrantIssueRequest {
+export type GrantIssueRequest = {
   readonly sessionId: string
   readonly ruleId: string
   readonly ttl: string
