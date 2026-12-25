@@ -58,24 +58,49 @@ import { errorCodeOf, messageOf } from './validation.ts'
 const SECRET_KEY_PATTERN = /(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|credential|private[_-]?key)/i
 const MAX_STRING_LENGTH = 2000
 const MAX_DEPTH = 8
-const MAX_AUDIT_FILE_READ_BYTES = 16 * 1024 * 1024
+const MAX_AUDIT_FILE_READ_BYTES = MAX_AUDIT_MAX_FILE_BYTES
 const MAX_AUDIT_TOTAL_READ_BYTES = 64 * 1024 * 1024
+const ACTIVE_LOG_INVALID = 'log path must be a regular file, not a symlink or directory'
+const ACTIVE_LOG_TOO_LARGE_ERROR = 'access-grants audit: log file is too large'
+const TOTAL_READ_LIMIT_ERROR = 'access-grants audit: log files exceed the total read limit'
 
 interface AuditChainHead {
   readonly seq: number
   readonly hash: string
 }
 
-interface AuditSegmentInfo {
+interface AuditSegmentEntry {
   readonly number: number
   readonly name: string
   readonly filePath: string
+}
+
+interface AuditSegmentInfo extends AuditSegmentEntry {
   readonly size: number
 }
+
+type AuditSegmentListResult =
+  | { readonly ok: true; readonly entries: readonly AuditSegmentEntry[] }
+  | { readonly ok: false; readonly error: string }
 
 type AuditSegmentScanResult =
   | { readonly ok: true; readonly segments: readonly AuditSegmentInfo[] }
   | { readonly ok: false; readonly error: string }
+
+interface AuditHistoryState {
+  recordsChecked: number
+  chainedRecords: number
+  legacyRecords: number
+  firstSeq: number | null
+  lastSeq: number | null
+  headHash: string | null
+  prefixPruned: boolean
+  expectedSeq: number
+  expectedPrevHash: string
+  allowPrunedPrefix: boolean
+  totalReadBytes: number
+  readonly recentLines: string[]
+}
 
 type AuditOperationResult =
   | { readonly ok: true }
@@ -160,6 +185,44 @@ export function redactAuditValue(value: unknown): unknown {
   return redactValue(value, 0)
 }
 
+function auditError(detail: string): string {
+  return `access-grants audit: ${detail}`
+}
+
+function isRegularNonSymlink(info: { isSymbolicLink(): boolean; isFile(): boolean }): boolean {
+  return !info.isSymbolicLink() && info.isFile()
+}
+
+function segmentNotRegularReason(name: string): string {
+  return `audit segment "${name}" must be a regular file, not a symlink or directory`
+}
+
+function integerAuditOption(
+  name: string,
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (value === undefined) return fallback
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    throw new Error(auditError(`${name} must be an integer between ${String(min)} and ${String(max)}`))
+  }
+  return value
+}
+
+function appendRecentLines(recentLines: string[], lines: readonly string[], keepLines: number): void {
+  if (keepLines <= 0 || lines.length === 0) return
+  if (lines.length >= keepLines) {
+    recentLines.length = 0
+    for (const line of lines.slice(lines.length - keepLines)) recentLines.push(line)
+    return
+  }
+  const overflow = recentLines.length + lines.length - keepLines
+  if (overflow > 0) recentLines.splice(0, overflow)
+  for (const line of lines) recentLines.push(line)
+}
+
 function headFromVerification(result: AuditVerificationResult): AuditChainHead | null {
   if (result.chainedRecords > 0 && result.lastSeq !== null && result.headHash !== null) {
     return { seq: result.lastSeq, hash: result.headHash }
@@ -178,24 +241,18 @@ function chainBrokenMessage(firstBroken: AuditChainBreak | undefined, segmentNam
 }
 
 /**
- * List sealed segments in ascending numeric order. Names starting with
- * `audit-` are reserved for segments and must match the canonical pattern;
- * when `inspectEntries` is true each segment must also be a regular non-symlink
- * file within the per-file read cap.
+ * List canonical sealed segments in ascending numeric order. Names starting
+ * with `audit-` are reserved for segments and must match the canonical pattern.
  */
-function scanAuditSegments(
-  directory: string,
-  activeFileName: string,
-  inspectEntries: boolean,
-): AuditSegmentScanResult {
+function listAuditSegments(directory: string, activeFileName: string): AuditSegmentListResult {
   let names: string[]
   try {
     names = readdirSync(directory)
   } catch (error: unknown) {
-    if (errorCodeOf(error) === 'ENOENT') return { ok: true, segments: [] }
+    if (errorCodeOf(error) === 'ENOENT') return { ok: true, entries: [] }
     return { ok: false, error: `unable to list audit directory: ${messageOf(error)}` }
   }
-  const segments: AuditSegmentInfo[] = []
+  const entries: AuditSegmentEntry[] = []
   for (const name of names) {
     if (name === activeFileName) continue
     if (!name.startsWith('audit-')) continue
@@ -203,29 +260,35 @@ function scanAuditSegments(
     if (segmentNumber === null) {
       return { ok: false, error: `unexpected audit segment name "${name}"` }
     }
-    const filePath = path.join(directory, name)
-    let size = 0
-    if (inspectEntries) {
-      let info
-      try {
-        info = lstatSync(filePath)
-      } catch (error: unknown) {
-        return { ok: false, error: `unable to inspect audit segment "${name}": ${messageOf(error)}` }
-      }
-      if (info.isSymbolicLink() || !info.isFile()) {
-        return {
-          ok: false,
-          error: `audit segment "${name}" must be a regular file, not a symlink or directory`,
-        }
-      }
-      if (info.size > MAX_AUDIT_FILE_READ_BYTES) {
-        return { ok: false, error: `audit segment "${name}" is too large` }
-      }
-      size = info.size
-    }
-    segments.push({ number: segmentNumber, name, filePath, size })
+    entries.push({ number: segmentNumber, name, filePath: path.join(directory, name) })
   }
-  segments.sort((left, right) => left.number - right.number)
+  entries.sort((left, right) => left.number - right.number)
+  return { ok: true, entries }
+}
+
+/**
+ * Inspect listed sealed segments and require regular non-symlink files within
+ * the per-file read cap.
+ */
+function inspectAuditSegments(directory: string, activeFileName: string): AuditSegmentScanResult {
+  const listed = listAuditSegments(directory, activeFileName)
+  if (!listed.ok) return listed
+  const segments: AuditSegmentInfo[] = []
+  for (const entry of listed.entries) {
+    let info
+    try {
+      info = lstatSync(entry.filePath)
+    } catch (error: unknown) {
+      return { ok: false, error: `unable to inspect audit segment "${entry.name}": ${messageOf(error)}` }
+    }
+    if (!isRegularNonSymlink(info)) {
+      return { ok: false, error: segmentNotRegularReason(entry.name) }
+    }
+    if (info.size > MAX_AUDIT_FILE_READ_BYTES) {
+      return { ok: false, error: `audit segment "${entry.name}" is too large` }
+    }
+    segments.push({ ...entry, size: info.size })
+  }
   return { ok: true, segments }
 }
 
@@ -234,7 +297,7 @@ function enforceAuditRetention(
   activeFileName: string,
   keepSegments: number,
 ): AuditOperationResult {
-  const scan = scanAuditSegments(directory, activeFileName, true)
+  const scan = inspectAuditSegments(directory, activeFileName)
   if (!scan.ok) return { ok: false, error: `retention failed: ${scan.error}` }
   const excess = scan.segments.length - keepSegments
   if (excess <= 0) return { ok: true }
@@ -243,11 +306,8 @@ function enforceAuditRetention(
     if (segment === undefined) break
     try {
       const info = lstatSync(segment.filePath)
-      if (info.isSymbolicLink() || !info.isFile()) {
-        return {
-          ok: false,
-          error: `retention failed: audit segment "${segment.name}" must be a regular file, not a symlink or directory`,
-        }
+      if (!isRegularNonSymlink(info)) {
+        return { ok: false, error: `retention failed: ${segmentNotRegularReason(segment.name)}` }
       }
     } catch (error: unknown) {
       return {
@@ -264,6 +324,65 @@ function enforceAuditRetention(
       }
     }
   }
+  return { ok: true }
+}
+
+function readAuditSource(
+  filePath: string,
+  sourceName: string | null,
+  missingIsEmpty: boolean,
+  state: AuditHistoryState,
+  keepLines: number,
+): AuditOperationResult {
+  const label = sourceName === null ? 'log file' : `audit segment "${sourceName}"`
+  const loaded = readRegularFileSync(filePath, MAX_AUDIT_FILE_READ_BYTES)
+  if (!loaded.ok) {
+    if (loaded.code === 'not_found') {
+      if (missingIsEmpty) return { ok: true }
+      return { ok: false, error: auditError(`read failed: ${label} is missing`) }
+    }
+    if (loaded.code === 'symlink' || loaded.code === 'not_file') {
+      return {
+        ok: false,
+        error: auditError(sourceName === null ? ACTIVE_LOG_INVALID : segmentNotRegularReason(sourceName)),
+      }
+    }
+    if (loaded.code === 'too_large') {
+      if (sourceName === null) return { ok: false, error: ACTIVE_LOG_TOO_LARGE_ERROR }
+      return { ok: false, error: auditError(`${label} is too large`) }
+    }
+    return { ok: false, error: auditError(`read failed for ${label}: ${loaded.message}`) }
+  }
+  state.totalReadBytes += loaded.buffer.length
+  if (state.totalReadBytes > MAX_AUDIT_TOTAL_READ_BYTES) {
+    return { ok: false, error: TOTAL_READ_LIMIT_ERROR }
+  }
+  const text = decodeUtf8Strict(loaded.buffer)
+  if (text === null) {
+    return { ok: false, error: auditError(`${label} is not valid UTF-8`) }
+  }
+  const lines = text.split('\n').filter(line => line.length > 0)
+  const verified = verifyAuditLines(lines, {
+    expectedSeq: state.expectedSeq,
+    expectedPrevHash: state.expectedPrevHash,
+    allowPrunedPrefix: state.allowPrunedPrefix,
+  })
+  if (verified.status === 'broken') {
+    return { ok: false, error: chainBrokenMessage(verified.firstBroken, sourceName ?? undefined) }
+  }
+  if (verified.status === 'valid_with_pruned_prefix') state.prefixPruned = true
+  state.recordsChecked += verified.recordsChecked
+  state.legacyRecords += verified.legacyRecords
+  state.chainedRecords += verified.chainedRecords
+  if (verified.chainedRecords > 0 && verified.lastSeq !== null && verified.headHash !== null) {
+    if (state.firstSeq === null) state.firstSeq = verified.firstSeq
+    state.lastSeq = verified.lastSeq
+    state.headHash = verified.headHash
+    state.expectedSeq = verified.lastSeq + 1
+    state.expectedPrevHash = verified.headHash
+    state.allowPrunedPrefix = false
+  }
+  appendRecentLines(state.recentLines, lines, keepLines)
   return { ok: true }
 }
 
@@ -286,30 +405,20 @@ export class AuditLog {
     this.activeFileName = path.basename(this.filePath)
     this.now = options.now ?? (() => Date.now())
     this.logger = options.logger
-    const maxFileBytes = options.maxFileBytes ?? DEFAULT_AUDIT_MAX_FILE_BYTES
-    if (
-      typeof maxFileBytes !== 'number'
-      || !Number.isInteger(maxFileBytes)
-      || maxFileBytes < MIN_AUDIT_MAX_FILE_BYTES
-      || maxFileBytes > MAX_AUDIT_MAX_FILE_BYTES
-    ) {
-      throw new Error(
-        `access-grants audit: maxFileBytes must be an integer between ${String(MIN_AUDIT_MAX_FILE_BYTES)} and ${String(MAX_AUDIT_MAX_FILE_BYTES)}`,
-      )
-    }
-    this.maxFileBytes = maxFileBytes
-    const retentionSegments = options.retentionSegments ?? DEFAULT_AUDIT_RETENTION_SEGMENTS
-    if (
-      typeof retentionSegments !== 'number'
-      || !Number.isInteger(retentionSegments)
-      || retentionSegments < MIN_AUDIT_RETENTION_SEGMENTS
-      || retentionSegments > MAX_AUDIT_RETENTION_SEGMENTS
-    ) {
-      throw new Error(
-        `access-grants audit: retentionSegments must be an integer between ${String(MIN_AUDIT_RETENTION_SEGMENTS)} and ${String(MAX_AUDIT_RETENTION_SEGMENTS)}`,
-      )
-    }
-    this.retentionSegments = retentionSegments
+    this.maxFileBytes = integerAuditOption(
+      'maxFileBytes',
+      options.maxFileBytes,
+      DEFAULT_AUDIT_MAX_FILE_BYTES,
+      MIN_AUDIT_MAX_FILE_BYTES,
+      MAX_AUDIT_MAX_FILE_BYTES,
+    )
+    this.retentionSegments = integerAuditOption(
+      'retentionSegments',
+      options.retentionSegments,
+      DEFAULT_AUDIT_RETENTION_SEGMENTS,
+      MIN_AUDIT_RETENTION_SEGMENTS,
+      MAX_AUDIT_RETENTION_SEGMENTS,
+    )
   }
 
   getFilePath(): string {
@@ -370,8 +479,8 @@ export class AuditLog {
       let activeSize = 0
       try {
         const existing = lstatSync(this.filePath)
-        if (existing.isSymbolicLink() || !existing.isFile()) {
-          return this.blockedFail('access-grants audit: log path must be a regular file, not a symlink or directory')
+        if (!isRegularNonSymlink(existing)) {
+          return this.blockedFail(auditError(ACTIVE_LOG_INVALID))
         }
         activeExists = true
         activeSize = existing.size
@@ -385,8 +494,8 @@ export class AuditLog {
 
       try {
         const existing = lstatSync(this.filePath)
-        if (existing.isSymbolicLink() || !existing.isFile()) {
-          return this.blockedFail('access-grants audit: log path must be a regular file, not a symlink or directory')
+        if (!isRegularNonSymlink(existing)) {
+          return this.blockedFail(auditError(ACTIVE_LOG_INVALID))
         }
       } catch (error: unknown) {
         if (errorCodeOf(error) !== 'ENOENT') throw error
@@ -398,14 +507,14 @@ export class AuditLog {
         fd = openSync(this.filePath, flags, 0o600)
       } catch (error: unknown) {
         if (errorCodeOf(error) === 'ELOOP') {
-          return this.blockedFail('access-grants audit: log path must be a regular file, not a symlink or directory')
+          return this.blockedFail(auditError(ACTIVE_LOG_INVALID))
         }
         throw error
       }
       try {
         const info = fstatSync(fd)
         if (!info.isFile()) {
-          return this.blockedFail('access-grants audit: log path must be a regular file, not a symlink or directory')
+          return this.blockedFail(auditError(ACTIVE_LOG_INVALID))
         }
         writeAllSync(fd, serialized)
       } finally {
@@ -467,20 +576,20 @@ export class AuditLog {
   private rotateActiveFile(): AuditOperationResult {
     try {
       const activeInfo = lstatSync(this.filePath)
-      if (activeInfo.isSymbolicLink() || !activeInfo.isFile()) {
+      if (!isRegularNonSymlink(activeInfo)) {
         return {
           ok: false,
-          error: 'access-grants audit: rotation failed: log path must be a regular file, not a symlink or directory',
+          error: auditError(`rotation failed: ${ACTIVE_LOG_INVALID}`),
         }
       }
     } catch (error: unknown) {
-      return { ok: false, error: `access-grants audit: rotation failed: ${messageOf(error)}` }
+      return { ok: false, error: auditError(`rotation failed: ${messageOf(error)}`) }
     }
-    const scan = scanAuditSegments(this.directory, this.activeFileName, false)
+    const scan = listAuditSegments(this.directory, this.activeFileName)
     if (!scan.ok) {
-      return { ok: false, error: `access-grants audit: rotation failed: ${scan.error}` }
+      return { ok: false, error: auditError(`rotation failed: ${scan.error}`) }
     }
-    const lastSegment = scan.segments.length === 0 ? undefined : scan.segments[scan.segments.length - 1]
+    const lastSegment = scan.entries.length === 0 ? undefined : scan.entries[scan.entries.length - 1]
     const nextNumber = lastSegment === undefined ? 1 : lastSegment.number + 1
     let segmentName: string
     try {
@@ -531,129 +640,59 @@ export class AuditLog {
    * history exists.
    */
   private readVerifiedHistory(keepLines: number): AuditLinesReadResult {
-    const scan = scanAuditSegments(this.directory, this.activeFileName, true)
-    if (!scan.ok) return { ok: false, error: `access-grants audit: ${scan.error}` }
+    const scan = inspectAuditSegments(this.directory, this.activeFileName)
+    if (!scan.ok) return { ok: false, error: auditError(scan.error) }
     let activeExists = false
     let activeSize = 0
     try {
       const activeInfo = lstatSync(this.filePath)
-      if (activeInfo.isSymbolicLink() || !activeInfo.isFile()) {
-        return { ok: false, error: 'access-grants audit: log path must be a regular file, not a symlink or directory' }
+      if (!isRegularNonSymlink(activeInfo)) {
+        return { ok: false, error: auditError(ACTIVE_LOG_INVALID) }
       }
       if (activeInfo.size > MAX_AUDIT_FILE_READ_BYTES) {
-        return { ok: false, error: 'access-grants audit: log file is too large' }
+        return { ok: false, error: ACTIVE_LOG_TOO_LARGE_ERROR }
       }
       activeExists = true
       activeSize = activeInfo.size
     } catch (error: unknown) {
       if (errorCodeOf(error) !== 'ENOENT') {
-        return { ok: false, error: `access-grants audit: read failed: ${messageOf(error)}` }
+        return { ok: false, error: auditError(`read failed: ${messageOf(error)}`) }
       }
     }
     let declaredBytes = activeSize
     for (const segment of scan.segments) declaredBytes += segment.size
     if (declaredBytes > MAX_AUDIT_TOTAL_READ_BYTES) {
-      return { ok: false, error: 'access-grants audit: log files exceed the total read limit' }
+      return { ok: false, error: TOTAL_READ_LIMIT_ERROR }
     }
 
-    let recordsChecked = 0
-    let chainedRecords = 0
-    let legacyRecords = 0
-    let firstSeq: number | null = null
-    let lastSeq: number | null = null
-    let headHash: string | null = null
-    let prefixPruned = false
-    let expectedSeq = 1
-    let expectedPrevHash = AUDIT_CHAIN_GENESIS
-    let allowPrunedPrefix = true
-    let totalReadBytes = 0
-    const recentLines: string[] = []
-
-    const readSource = (
-      filePath: string,
-      sourceName: string | null,
-      missingIsEmpty: boolean,
-    ): AuditOperationResult => {
-      const loaded = readRegularFileSync(filePath, MAX_AUDIT_FILE_READ_BYTES)
-      if (!loaded.ok) {
-        if (loaded.code === 'not_found') {
-          if (missingIsEmpty) return { ok: true }
-          return { ok: false, error: `access-grants audit: read failed: ${sourceName ?? 'audit file'} is missing` }
-        }
-        if (loaded.code === 'symlink' || loaded.code === 'not_file') {
-          if (sourceName === null) {
-            return { ok: false, error: 'access-grants audit: log path must be a regular file, not a symlink or directory' }
-          }
-          return {
-            ok: false,
-            error: `access-grants audit: audit segment "${sourceName}" must be a regular file, not a symlink or directory`,
-          }
-        }
-        if (loaded.code === 'too_large') {
-          if (sourceName === null) return { ok: false, error: 'access-grants audit: log file is too large' }
-          return { ok: false, error: `access-grants audit: audit segment "${sourceName}" is too large` }
-        }
-        return {
-          ok: false,
-          error: `access-grants audit: read failed${sourceName === null ? '' : ` for ${sourceName}`}: ${loaded.message}`,
-        }
-      }
-      totalReadBytes += loaded.buffer.length
-      if (totalReadBytes > MAX_AUDIT_TOTAL_READ_BYTES) {
-        return { ok: false, error: 'access-grants audit: log files exceed the total read limit' }
-      }
-      const text = decodeUtf8Strict(loaded.buffer)
-      if (text === null) {
-        if (sourceName === null) return { ok: false, error: 'access-grants audit: log file is not valid UTF-8' }
-        return { ok: false, error: `access-grants audit: audit segment "${sourceName}" is not valid UTF-8` }
-      }
-      const lines = text.split('\n').filter(line => line.length > 0)
-      const verified = verifyAuditLines(lines, {
-        expectedSeq,
-        expectedPrevHash,
-        allowPrunedPrefix,
-      })
-      if (verified.status === 'broken') {
-        return { ok: false, error: chainBrokenMessage(verified.firstBroken, sourceName ?? undefined) }
-      }
-      if (verified.status === 'valid_with_pruned_prefix') prefixPruned = true
-      recordsChecked += verified.recordsChecked
-      legacyRecords += verified.legacyRecords
-      chainedRecords += verified.chainedRecords
-      if (verified.chainedRecords > 0 && verified.lastSeq !== null && verified.headHash !== null) {
-        if (firstSeq === null) firstSeq = verified.firstSeq
-        lastSeq = verified.lastSeq
-        headHash = verified.headHash
-        expectedSeq = verified.lastSeq + 1
-        expectedPrevHash = verified.headHash
-        allowPrunedPrefix = false
-      }
-      if (keepLines > 0 && lines.length > 0) {
-        if (lines.length >= keepLines) {
-          recentLines.length = 0
-          for (const line of lines.slice(lines.length - keepLines)) recentLines.push(line)
-        } else {
-          const overflow = recentLines.length + lines.length - keepLines
-          if (overflow > 0) recentLines.splice(0, overflow)
-          for (const line of lines) recentLines.push(line)
-        }
-      }
-      return { ok: true }
+    const state: AuditHistoryState = {
+      recordsChecked: 0,
+      chainedRecords: 0,
+      legacyRecords: 0,
+      firstSeq: null,
+      lastSeq: null,
+      headHash: null,
+      prefixPruned: false,
+      expectedSeq: 1,
+      expectedPrevHash: AUDIT_CHAIN_GENESIS,
+      allowPrunedPrefix: true,
+      totalReadBytes: 0,
+      recentLines: [],
     }
 
     for (const segment of scan.segments) {
-      const result = readSource(segment.filePath, segment.name, false)
+      const result = readAuditSource(segment.filePath, segment.name, false, state, keepLines)
       if (!result.ok) return { ok: false, error: result.error }
     }
     if (activeExists) {
-      const result = readSource(this.filePath, null, true)
+      const result = readAuditSource(this.filePath, null, true, state, keepLines)
       if (!result.ok) return { ok: false, error: result.error }
     }
 
-    if (recordsChecked === 0) {
+    if (state.recordsChecked === 0) {
       return {
         ok: true,
-        lines: recentLines,
+        lines: state.recentLines,
         verified: {
           status: 'empty',
           recordsChecked: 0,
@@ -667,15 +706,15 @@ export class AuditLog {
     }
     return {
       ok: true,
-      lines: recentLines,
+      lines: state.recentLines,
       verified: {
-        status: prefixPruned ? 'valid_with_pruned_prefix' : 'valid',
-        recordsChecked,
-        chainedRecords,
-        legacyRecords,
-        firstSeq,
-        lastSeq,
-        headHash,
+        status: state.prefixPruned ? 'valid_with_pruned_prefix' : 'valid',
+        recordsChecked: state.recordsChecked,
+        chainedRecords: state.chainedRecords,
+        legacyRecords: state.legacyRecords,
+        firstSeq: state.firstSeq,
+        lastSeq: state.lastSeq,
+        headHash: state.headHash,
       },
     }
   }

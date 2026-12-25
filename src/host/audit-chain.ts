@@ -32,15 +32,21 @@ export const AUDIT_CHAIN_GENESIS = 'GENESIS'
 const HASH_PATTERN = /^[0-9a-f]{64}$/
 const SEGMENT_FILE_NAME_PATTERN = /^audit-(\d{6,})\.jsonl$/
 
+function canonicalAuditSegmentName(segmentNumber: number): string | null {
+  if (!Number.isSafeInteger(segmentNumber) || segmentNumber < 1) return null
+  return `audit-${String(segmentNumber).padStart(6, '0')}.jsonl`
+}
+
 /**
  * Canonical sealed-segment file name: `audit-000001.jsonl`, `audit-000002.jsonl`, …
  * Segment numbers start at 1 and are zero-padded to at least six digits.
  */
 export function formatAuditSegmentName(segmentNumber: number): string {
-  if (!Number.isSafeInteger(segmentNumber) || segmentNumber < 1) {
+  const name = canonicalAuditSegmentName(segmentNumber)
+  if (name === null) {
     throw new TypeError('access-grants audit: segment number must be a positive safe integer')
   }
-  return `audit-${String(segmentNumber).padStart(6, '0')}.jsonl`
+  return name
 }
 
 /**
@@ -53,8 +59,7 @@ export function parseAuditSegmentName(fileName: string): number | null {
   const match = SEGMENT_FILE_NAME_PATTERN.exec(fileName)
   if (match === null) return null
   const segmentNumber = Number(match[1])
-  if (!Number.isSafeInteger(segmentNumber) || segmentNumber < 1) return null
-  if (formatAuditSegmentName(segmentNumber) !== fileName) return null
+  if (canonicalAuditSegmentName(segmentNumber) !== fileName) return null
   return segmentNumber
 }
 
