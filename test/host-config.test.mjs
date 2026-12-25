@@ -29,6 +29,8 @@ test('resolveHostConfig validates explicit fields and fills safe defaults', () =
   assert.deepEqual(config.workspaceRoots, []);
   assert.equal(config.askGraceMs, 500);
   assert.equal(config.expirySweepIntervalMs, 60000);
+  assert.equal(config.auditMaxFileBytes, 4 * 1024 * 1024);
+  assert.equal(config.auditRetentionSegments, 5);
 });
 
 test('resolveHostConfig defaults tenantId, policyPath and dataDir under DSH_HOME', () => {
@@ -86,7 +88,25 @@ test('resolveHostConfig validates limits, flags and unknown fields', () => {
   assert.throws(() => resolveHostConfig(baseInput({ expirySweepIntervalMs: 10 })), /expirySweepIntervalMs/);
   assert.throws(() => resolveHostConfig(baseInput({ askGraceMs: -1 })), /askGraceMs/);
   assert.throws(() => resolveHostConfig(baseInput({ allowPolicyEdit: 1 })), /allowPolicyEdit/);
+  assert.throws(() => resolveHostConfig(baseInput({ auditMaxFileBytes: 65_535 })), /auditMaxFileBytes/);
+  assert.throws(() => resolveHostConfig(baseInput({ auditMaxFileBytes: 16 * 1024 * 1024 + 1 })), /auditMaxFileBytes/);
+  assert.throws(() => resolveHostConfig(baseInput({ auditMaxFileBytes: 65_536.5 })), /auditMaxFileBytes/);
+  assert.throws(() => resolveHostConfig(baseInput({ auditMaxFileBytes: '65536' })), /auditMaxFileBytes/);
+  assert.throws(() => resolveHostConfig(baseInput({ auditRetentionSegments: 0 })), /auditRetentionSegments/);
+  assert.throws(() => resolveHostConfig(baseInput({ auditRetentionSegments: 101 })), /auditRetentionSegments/);
+  assert.throws(() => resolveHostConfig(baseInput({ auditRetentionSegments: 1.5 })), /auditRetentionSegments/);
+  assert.throws(() => resolveHostConfig(baseInput({ auditRetentionSegments: '5' })), /auditRetentionSegments/);
   assert.throws(() => resolveHostConfig(baseInput({ extra: true })), /unknown/i);
+});
+
+test('resolveHostConfig accepts audit rotation and retention boundary values', () => {
+  const env = { cwd: root, dshHome: path.join(root, '.dsh') };
+  const minimum = resolveHostConfig(baseInput({ auditMaxFileBytes: 65_536, auditRetentionSegments: 1 }), env);
+  assert.equal(minimum.auditMaxFileBytes, 65_536);
+  assert.equal(minimum.auditRetentionSegments, 1);
+  const maximum = resolveHostConfig(baseInput({ auditMaxFileBytes: 16 * 1024 * 1024, auditRetentionSegments: 100 }), env);
+  assert.equal(maximum.auditMaxFileBytes, 16 * 1024 * 1024);
+  assert.equal(maximum.auditRetentionSegments, 100);
 });
 
 test('resolveHostConfig resolves a relative DSH_HOME against the environment cwd', () => {

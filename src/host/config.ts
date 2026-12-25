@@ -21,6 +21,8 @@ export interface HostConfigInput {
   readonly workspaceRoots?: unknown
   readonly askGraceMs?: unknown
   readonly expirySweepIntervalMs?: unknown
+  readonly auditMaxFileBytes?: unknown
+  readonly auditRetentionSegments?: unknown
 }
 
 export type HostLocale = 'en' | 'ru'
@@ -38,6 +40,8 @@ export interface ResolvedHostConfig {
   readonly workspaceRoots: readonly string[]
   readonly askGraceMs: number
   readonly expirySweepIntervalMs: number
+  readonly auditMaxFileBytes: number
+  readonly auditRetentionSegments: number
 }
 
 export interface ConfigEnvironment {
@@ -58,6 +62,8 @@ const CONFIG_FIELDS: ReadonlySet<string> = new Set([
   'workspaceRoots',
   'askGraceMs',
   'expirySweepIntervalMs',
+  'auditMaxFileBytes',
+  'auditRetentionSegments',
 ])
 
 const MIN_RELOAD_INTERVAL_MS = 100
@@ -68,6 +74,12 @@ const MAX_ASK_GRACE_MS = 60_000
 const DEFAULT_RELOAD_INTERVAL_MS = 2_000
 const DEFAULT_SWEEP_INTERVAL_MS = 60_000
 const DEFAULT_ASK_GRACE_MS = 500
+export const MIN_AUDIT_MAX_FILE_BYTES = 65_536
+export const MAX_AUDIT_MAX_FILE_BYTES = 16 * 1024 * 1024
+export const DEFAULT_AUDIT_MAX_FILE_BYTES = 4 * 1024 * 1024
+export const MIN_AUDIT_RETENTION_SEGMENTS = 1
+export const MAX_AUDIT_RETENTION_SEGMENTS = 100
+export const DEFAULT_AUDIT_RETENTION_SEGMENTS = 5
 export const DEFAULT_TENANT_ID = 'personal'
 
 function isControlFree(value: string): boolean {
@@ -176,6 +188,20 @@ export function resolveHostConfig(raw: unknown, environment: ConfigEnvironment =
     MIN_SWEEP_INTERVAL_MS,
     MAX_SWEEP_INTERVAL_MS,
   )
+  const auditMaxFileBytes = integerInRange(
+    'auditMaxFileBytes',
+    raw.auditMaxFileBytes,
+    DEFAULT_AUDIT_MAX_FILE_BYTES,
+    MIN_AUDIT_MAX_FILE_BYTES,
+    MAX_AUDIT_MAX_FILE_BYTES,
+  )
+  const auditRetentionSegments = integerInRange(
+    'auditRetentionSegments',
+    raw.auditRetentionSegments,
+    DEFAULT_AUDIT_RETENTION_SEGMENTS,
+    MIN_AUDIT_RETENTION_SEGMENTS,
+    MAX_AUDIT_RETENTION_SEGMENTS,
+  )
 
   const workspaceRoots: string[] = []
   if (raw.workspaceRoots !== undefined) {
@@ -202,6 +228,8 @@ export function resolveHostConfig(raw: unknown, environment: ConfigEnvironment =
     workspaceRoots,
     askGraceMs,
     expirySweepIntervalMs,
+    auditMaxFileBytes,
+    auditRetentionSegments,
   }
 }
 
