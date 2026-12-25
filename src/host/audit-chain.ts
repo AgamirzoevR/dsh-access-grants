@@ -30,6 +30,33 @@ import { isPlainRecord } from './validation.ts'
 export const AUDIT_CHAIN_GENESIS = 'GENESIS'
 
 const HASH_PATTERN = /^[0-9a-f]{64}$/
+const SEGMENT_FILE_NAME_PATTERN = /^audit-(\d{6,})\.jsonl$/
+
+/**
+ * Canonical sealed-segment file name: `audit-000001.jsonl`, `audit-000002.jsonl`, …
+ * Segment numbers start at 1 and are zero-padded to at least six digits.
+ */
+export function formatAuditSegmentName(segmentNumber: number): string {
+  if (!Number.isSafeInteger(segmentNumber) || segmentNumber < 1) {
+    throw new TypeError('access-grants audit: segment number must be a positive safe integer')
+  }
+  return `audit-${String(segmentNumber).padStart(6, '0')}.jsonl`
+}
+
+/**
+ * Parse a canonical sealed-segment file name. Non-canonical padding,
+ * zero, non-matching names and unsafe integers return `null` so callers can
+ * fail closed on unexpected directory entries.
+ */
+export function parseAuditSegmentName(fileName: string): number | null {
+  if (typeof fileName !== 'string') return null
+  const match = SEGMENT_FILE_NAME_PATTERN.exec(fileName)
+  if (match === null) return null
+  const segmentNumber = Number(match[1])
+  if (!Number.isSafeInteger(segmentNumber) || segmentNumber < 1) return null
+  if (formatAuditSegmentName(segmentNumber) !== fileName) return null
+  return segmentNumber
+}
 
 export interface AuditChainMeta {
   readonly seq: number
@@ -302,7 +329,9 @@ export function verifyAuditLines(
     }
     const chain = parsed.chain
     if (chain === null) {
-      if (chainStarted) return broken(lineNumber, null, 'legacy_after_chain')
+      if (chainStarted || initialSeq !== 1 || initialPrevHash !== AUDIT_CHAIN_GENESIS) {
+        return broken(lineNumber, null, 'legacy_after_chain')
+      }
       legacyRecords += 1
       recordsChecked += 1
       continue
