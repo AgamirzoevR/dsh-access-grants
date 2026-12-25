@@ -119,6 +119,7 @@ test('AuditLog readRecent handles missing file and corrupt lines fail closed', (
     const read = audit.readRecent(10);
     assert.equal(read.ok, false);
     assert.match(read.error, /audit/i);
+    assert.match(audit.lastError() ?? '', /audit/i);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -353,12 +354,57 @@ test('AuditLog blocks later writes after readRecent detects tampering', () => {
     assert.equal(read.ok, false);
     assert.match(read.error, /audit/i);
     assert.match(read.error, /hash_mismatch|corrupt|chain/i);
+    assert.match(audit.lastError() ?? '', /audit/i);
+    assert.match(audit.lastError() ?? '', /hash_mismatch|corrupt|chain/i);
 
     const appended = audit.append({ type: 'decision', code: 'rule_allow', action: 'allow' });
     assert.equal(appended.ok, false);
     assert.match(appended.error, /audit/i);
     assert.match(audit.lastError() ?? '', /audit/i);
     assert.deepEqual(readFileSync(file), tamperedBefore);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('AuditLog refreshes its head from a valid prefix or empty file on readRecent', () => {
+  const root = tempRoot();
+  try {
+    const file = path.join(root, 'audit.jsonl');
+    const audit = new AuditLog({ filePath: file, now: () => 10 });
+    assert.equal(audit.append({ type: 'decision', code: 'rule_allow', action: 'allow' }).ok, true);
+    assert.equal(audit.append({ type: 'decision', code: 'rule_deny', action: 'deny' }).ok, true);
+    const fullLines = readFileSync(file, 'utf8').trim().split('\n');
+    const firstHash = JSON.parse(fullLines[0]).chain.hash;
+
+    // External tail truncation to a still-valid prefix must be picked up by readRecent.
+    writeFileSync(file, `${fullLines[0]}\n`, 'utf8');
+    const afterTruncate = audit.readRecent(10);
+    assert.equal(afterTruncate.ok, true);
+    assert.equal(afterTruncate.entries.length, 1);
+    assert.equal(audit.append({ type: 'decision', code: 'rule_allow', action: 'allow' }).ok, true);
+    const continuedLines = readFileSync(file, 'utf8').trim().split('\n');
+    assert.equal(continuedLines.length, 2);
+    const continued = JSON.parse(continuedLines[1]);
+    assert.equal(continued.chain.seq, 2);
+    assert.equal(continued.chain.prevHash, firstHash);
+    const verifiedContinuation = verifyAuditLines(continuedLines);
+    assert.equal(verifiedContinuation.status, 'valid');
+    assert.equal(verifiedContinuation.lastSeq, 2);
+
+    // External truncation to an empty file must reset the head to genesis.
+    writeFileSync(file, '', 'utf8');
+    const afterEmpty = audit.readRecent(10);
+    assert.deepEqual(afterEmpty, { ok: true, entries: [] });
+    assert.equal(audit.append({ type: 'decision', code: 'rule_allow', action: 'allow' }).ok, true);
+    const restartedLines = readFileSync(file, 'utf8').trim().split('\n');
+    assert.equal(restartedLines.length, 1);
+    const restarted = JSON.parse(restartedLines[0]);
+    assert.equal(restarted.chain.seq, 1);
+    assert.equal(restarted.chain.prevHash, AUDIT_CHAIN_GENESIS);
+    const verifiedRestart = verifyAuditLines(restartedLines);
+    assert.equal(verifiedRestart.status, 'valid');
+    assert.equal(verifiedRestart.lastSeq, 1);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

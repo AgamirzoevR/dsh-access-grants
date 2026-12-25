@@ -28,7 +28,7 @@ import {
   computeAuditChainHash,
   verifyAuditLines,
 } from './audit-chain.ts'
-import type { AuditChainBreak, AuditChainMeta } from './audit-chain.ts'
+import type { AuditChainBreak, AuditChainMeta, AuditVerificationResult } from './audit-chain.ts'
 import { decodeUtf8Strict, readRegularFileSync } from './file-safety.ts'
 import { errorCodeOf } from './validation.ts'
 
@@ -107,6 +107,13 @@ function redactValue(value: unknown, depth: number): unknown {
 /** Recursively redact secret-looking fields and bound huge strings. */
 export function redactAuditValue(value: unknown): unknown {
   return redactValue(value, 0)
+}
+
+function headFromVerification(result: AuditVerificationResult): AuditChainHead | null {
+  if (result.chainedRecords > 0 && result.lastSeq !== null && result.headHash !== null) {
+    return { seq: result.lastSeq, hash: result.headHash }
+  }
+  return null
 }
 
 function chainBrokenMessage(firstBroken: AuditChainBreak | undefined): string {
@@ -234,21 +241,24 @@ export class AuditLog {
       try {
         const directoryInfo = lstatSync(directory)
         if (directoryInfo.isSymbolicLink() || !directoryInfo.isDirectory()) {
-          const error = 'access-grants audit: directory must be a regular directory, not a symlink'
-          this.blockWrites(error)
-          return { ok: false, error }
+          return this.readFailure('access-grants audit: directory must be a regular directory, not a symlink')
         }
       } catch (error: unknown) {
         if (errorCodeOf(error) !== 'ENOENT') {
           const message = `access-grants audit: unable to inspect directory: ${error instanceof Error ? error.message : String(error)}`
-          this.blockWrites(message)
-          return { ok: false, error: message }
+          return this.readFailure(message)
         }
+        this.head = null
+        this.headLoaded = true
         return { ok: true, entries: [] }
       }
       const loaded = readRegularFileSync(this.filePath, MAX_AUDIT_BYTES)
       if (!loaded.ok) {
-        if (loaded.code === 'not_found') return { ok: true, entries: [] }
+        if (loaded.code === 'not_found') {
+          this.head = null
+          this.headLoaded = true
+          return { ok: true, entries: [] }
+        }
         let error: string
         if (loaded.code === 'symlink') {
           error = 'access-grants audit: log path must not be a symlink'
@@ -259,38 +269,31 @@ export class AuditLog {
         } else {
           error = `access-grants audit: read failed: ${loaded.message}`
         }
-        this.blockWrites(error)
-        return { ok: false, error }
+        return this.readFailure(error)
       }
       const text = decodeUtf8Strict(loaded.buffer)
       if (text === null) {
-        const error = 'access-grants audit: log file is not valid UTF-8'
-        this.blockWrites(error)
-        return { ok: false, error }
+        return this.readFailure('access-grants audit: log file is not valid UTF-8')
       }
       const lines = text.split('\n').filter(line => line.length > 0)
       const verified = verifyAuditLines(lines)
       if (verified.status === 'broken') {
-        const error = chainBrokenMessage(verified.firstBroken)
-        this.blockWrites(error)
-        return { ok: false, error }
+        return this.readFailure(chainBrokenMessage(verified.firstBroken))
       }
       const parsed: unknown[] = []
       for (const line of lines) {
         try {
           parsed.push(JSON.parse(line))
         } catch {
-          const error = 'access-grants audit: log contains a corrupt JSON line'
-          this.blockWrites(error)
-          return { ok: false, error }
+          return this.readFailure('access-grants audit: log contains a corrupt JSON line')
         }
       }
+      this.head = headFromVerification(verified)
+      this.headLoaded = true
       return { ok: true, entries: parsed.slice(-limit) }
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error)
-      const failure = `access-grants audit: read failed: ${message}`
-      this.blockWrites(failure)
-      return { ok: false, error: failure }
+      return this.readFailure(`access-grants audit: read failed: ${message}`)
     }
   }
 
@@ -321,11 +324,16 @@ export class AuditLog {
     if (verified.status === 'broken') {
       return { ok: false, error: chainBrokenMessage(verified.firstBroken) }
     }
-    this.head = verified.chainedRecords > 0 && verified.lastSeq !== null && verified.headHash !== null
-      ? { seq: verified.lastSeq, hash: verified.headHash }
-      : null
+    this.head = headFromVerification(verified)
     this.headLoaded = true
     return { ok: true, head: this.head }
+  }
+
+  private readFailure(error: string): AuditReadResult {
+    this.blockWrites(error)
+    this.lastErrorMessage = error
+    this.logger?.warn(error)
+    return { ok: false, error }
   }
 
   private blockWrites(error: string): void {
