@@ -68,6 +68,8 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
   const logger = ctx.logger as LoggerLike | undefined
   const audit = new AuditLog({
     filePath: path.join(config.dataDir, 'audit.jsonl'),
+    maxFileBytes: config.auditMaxFileBytes,
+    retentionSegments: config.auditRetentionSegments,
     ...(logger === undefined ? {} : { logger }),
   })
 

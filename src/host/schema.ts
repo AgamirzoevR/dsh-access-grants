@@ -6,7 +6,15 @@
 
 import Schema from '@deepseek-ai/schemastery'
 import type { Schema as SchemaType } from '@deepseek-ai/schemastery'
-import { DEFAULT_TENANT_ID } from './config.ts'
+import {
+  DEFAULT_AUDIT_MAX_FILE_BYTES,
+  DEFAULT_AUDIT_RETENTION_SEGMENTS,
+  DEFAULT_TENANT_ID,
+  MAX_AUDIT_MAX_FILE_BYTES,
+  MAX_AUDIT_RETENTION_SEGMENTS,
+  MIN_AUDIT_MAX_FILE_BYTES,
+  MIN_AUDIT_RETENTION_SEGMENTS,
+} from './config.ts'
 
 export interface Config {
   readonly tenantId?: string
@@ -19,6 +27,8 @@ export interface Config {
   readonly workspaceRoots?: readonly string[]
   readonly askGraceMs?: number
   readonly expirySweepIntervalMs?: number
+  readonly auditMaxFileBytes?: number
+  readonly auditRetentionSegments?: number
 }
 
 export const Config: SchemaType<Config> = Schema.object({
@@ -32,4 +42,6 @@ export const Config: SchemaType<Config> = Schema.object({
   workspaceRoots: Schema.array(Schema.string()).default([]).description('Additional workspace roots that must not contain policy or state files.'),
   askGraceMs: Schema.natural().min(0).max(60_000).default(500).description('Maximum wait for an answerer when no owner client is connected.'),
   expirySweepIntervalMs: Schema.natural().min(100).max(3_600_000).default(60_000).description('Expired-grant cleanup interval in milliseconds.'),
+  auditMaxFileBytes: Schema.natural().min(MIN_AUDIT_MAX_FILE_BYTES).max(MAX_AUDIT_MAX_FILE_BYTES).default(DEFAULT_AUDIT_MAX_FILE_BYTES).description('Rotate the active audit log before appending past this size in bytes.'),
+  auditRetentionSegments: Schema.natural().min(MIN_AUDIT_RETENTION_SEGMENTS).max(MAX_AUDIT_RETENTION_SEGMENTS).default(DEFAULT_AUDIT_RETENTION_SEGMENTS).description('Number of most recent sealed audit segments to keep.'),
 })
