@@ -74,7 +74,7 @@ export const en = {
   'grant.uses': 'Uses: {used}/{max}',
   'grant.revokeAria': 'Revoke grant {id}',
   'grant.capabilityLine': '{tool} ({effect})',
-  'grant.issue.title': 'Issue administrator grant',
+  'grant.issue.title': 'Issue administrative grant',
   'grant.issue.hint': 'Explicit owner action. The host validates the selected ask rule bounds, capability snapshot and writes an audit entry.',
   'grant.issue.rule': 'Ask rule with grant bounds',
   'grant.issue.noRules': 'No ask rules with grant bounds in the current policy.',

@@ -1,5 +1,5 @@
 /**
- * Pure UI-form model for issuing an explicit administrator grant through the
+ * Pure UI-form model for issuing an explicit administrative grant through the
  * owner-only `issueGrant` Remote. No React, DOM, DSH or Node APIs live here.
  *
  * The form only offers ask rules that define grant bounds and values inside
