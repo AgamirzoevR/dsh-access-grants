@@ -171,6 +171,7 @@ export function GrantIssueForm(props: GrantIssueFormProps): ReactElement {
       className={`ag-grant-issue${unavailable ? ' ag-grant-issue--disabled' : ''}`}
       data-access-grants="grant-issue-form"
       data-grant-surface={surface}
+      noValidate
       onSubmit={(event) => {
         event.preventDefault()
         void submit()

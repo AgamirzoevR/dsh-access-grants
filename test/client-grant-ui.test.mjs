@@ -23,6 +23,7 @@ test('GrantIssueForm is a dedicated deep form wired to the existing issueGrant R
   assert.doesNotMatch(source, /ctx\.remote|remote\.accessGrants|\.remote\.issueGrant/);
   assert.match(source, /data-access-grants="grant-issue-form"/);
   assert.match(source, /data-grant-surface=\{surface\}/);
+  assert.match(source, /noValidate/);
   for (const attr of [
     'grant-issue-rule',
     'grant-issue-ttl',
