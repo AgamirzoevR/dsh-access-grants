@@ -424,9 +424,9 @@ function GrantsCard(props: {
   readonly client: AccessGrantsClient
   readonly locale: 'en' | 'ru'
   readonly sessions: readonly SessionOption[]
-  readonly onChanged: () => void
+  readonly onAuditRefresh: () => void
 }): ReactElement {
-  const { t, client, locale, sessions, onChanged } = props
+  const { t, client, locale, sessions, onAuditRefresh } = props
   const [selectedId, setSelectedId] = useState('')
   const [busyGrantId, setBusyGrantId] = useState<string | null>(null)
   const [actionError, setActionError] = useState<{ readonly code: string; readonly message: string } | null>(null)
@@ -467,7 +467,7 @@ function GrantsCard(props: {
     try {
       const result = await client.revokeGrant(selectedId, grant.id)
       if (!result.ok) setActionError({ code: result.code, message: result.message })
-      else onChanged()
+      else onAuditRefresh()
     } finally {
       setBusyGrantId(null)
     }
@@ -515,7 +515,7 @@ function GrantsCard(props: {
         policy={snapshot?.policy.policy ?? null}
         surface="settings"
         disabled={selectedId === ''}
-        onIssued={() => { onChanged() }}
+        onIssued={onAuditRefresh}
       />
       {selectedId !== '' ? (
         <div className="ag-subtle">
@@ -751,7 +751,7 @@ function SettingsPageView(props: SettingsPageProps & { readonly sessions: readon
         setFirstRunDraft={setFirstRunDraft}
         loadError={loadError}
       />
-      <GrantsCard t={t} client={client} locale={locale} sessions={sessions} onChanged={refreshAudit} />
+      <GrantsCard t={t} client={client} locale={locale} sessions={sessions} onAuditRefresh={refreshAudit} />
       <AuditCard t={t} client={client} locale={locale} refreshKey={auditRefreshKey} />
     </section>
   )

@@ -1,5 +1,5 @@
 /**
- * Explicit administrator grant issuance form. It only offers ask rules with
+ * Explicit administrative grant issuance form. It only offers ask rules with
  * grant bounds and delegates the mutation to the owner-only issueGrant Remote;
  * the host validates bounds, capability, policy hash and audit.
  */
@@ -22,6 +22,7 @@ import {
   grantRuleChoices,
   grantableRules,
   type GrantIssueDraft,
+  type GrantIssueValidationCode,
 } from '../grant-form.ts'
 import { Alert, IssueList } from './common.tsx'
 
@@ -32,7 +33,7 @@ export interface GrantIssueFormProps {
   readonly policy: Policy | null
   readonly surface: 'panel' | 'settings'
   readonly disabled?: boolean
-  readonly onIssued?: (grant: unknown) => void
+  readonly onIssued?: () => void
 }
 
 function ruleSignature(rule: PolicyRule): string {
@@ -54,13 +55,20 @@ export function GrantIssueForm(props: GrantIssueFormProps): ReactElement {
   })
   const [busy, setBusy] = useState(false)
   const [validationError, setValidationError] = useState<{
-    readonly code: string
+    readonly code: GrantIssueValidationCode
     readonly line?: number
     readonly max?: number
   } | null>(null)
   const [hostError, setHostError] = useState<{ readonly code: string; readonly message: string } | null>(null)
   const [issues, setIssues] = useState<readonly ValidationIssue[]>([])
   const [success, setSuccess] = useState(false)
+
+  useEffect(() => {
+    setValidationError(null)
+    setHostError(null)
+    setIssues([])
+    setSuccess(false)
+  }, [sessionId])
 
   useEffect(() => {
     if (rules.length === 0) {
@@ -136,7 +144,7 @@ export function GrantIssueForm(props: GrantIssueFormProps): ReactElement {
       setLastSignature(ruleSignature(selectedRule))
       setSuccess(true)
       await client.refreshSession(sessionId)
-      onIssued?.(outcome.value)
+      onIssued?.()
     } catch (error: unknown) {
       const record = typeof error === 'object' && error !== null
         ? error as { readonly code?: unknown; readonly message?: unknown }
