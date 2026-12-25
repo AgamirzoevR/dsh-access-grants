@@ -680,6 +680,17 @@ export const STYLES = `
 .ag-tightening-warning {
   grid-column: 1 / -1;
 }
+.ag-grant-issue {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l1, rgba(127, 127, 127, 0.22));
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1, transparent);
+}
+.ag-grant-issue--disabled {
+  opacity: 0.6;
+}
 .ag-hidden {
   display: none !important;
 }

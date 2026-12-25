@@ -2,8 +2,8 @@
  * dsh-access-grants browser entry (Stage 3).
  *
  * Registers EN/RU dictionaries, the session header chip with its body-portalled
- * panel, the Settings page (policy editor, grants, audit, profiles), the
- * ownership approval card in the composer chain, and the strict Remote
+ * panel, the Settings page (policy editor, grants, audit, profiles) with its
+ * navigation icon, the ownership approval card in the composer chain, and the strict Remote
  * contribution for every owner-only host method.
  */
 
@@ -19,6 +19,7 @@ import { AccessGrantsClient, createSessionListSource } from './store.ts'
 import { selectAccessGrantsApproval } from './approval-select.ts'
 import { ApprovalCard } from './ui/ApprovalCard.tsx'
 import { HeaderChip } from './ui/HeaderChip.tsx'
+import { SettingsIcon } from './ui/SettingsIcon.tsx'
 import { SettingsPage } from './ui/SettingsPage.tsx'
 import { injectStyles } from './ui/styles.ts'
 
@@ -68,6 +69,14 @@ export async function apply(ctx: ClientContext): Promise<void> {
     locale: NS,
     inject: () => ({ client, sessionList, getLocale }),
   }, SettingsPage)
+
+  registerSlot(ctx.slots, {
+    name: 'settings.section.icon',
+    id: 'access-grants',
+    order: 100,
+    label: () => t('settings.nav'),
+    locale: NS,
+  }, SettingsIcon)
 
   // Our slim approval card shadows the generic question flow only for marked
   // access-grants approval requests; every other pending question delegates to

@@ -102,6 +102,10 @@ _Avoid_: Consent, prompt
 Выданное **User / Owner** или администратором право на снимок **Capability** в рамках **Rule** и **Grant bounds**: с `tenantId`, `sessionId`, TTL/истечением, лимитом использований, `policyHash`, источником и статусом отзыва.
 _Avoid_: Token, permission, allowance
 
+**Administrative grant** (RU: административный грант):
+**Grant** со `source: 'admin'`, явно выданный **User / Owner** через owner-only `issueGrant` (в UI — форма выдачи в панели сессии или Settings → «Гранты сессий») в рамках **Grant bounds** выбранного `ask`-**Rule**; не требует **Approval** и всегда пишется в **Audit** как `grant_issued`.
+_Avoid_: Manual approval, auto grant
+
 **Grant bounds** (RU: рамки гранта):
 Блок `grant` в `ask`-**Rule**: допустимые TTL-варианты, `maxTtl`, `maxUses`, `subagents`, допустимые агенты и `scopes` (`call`/`rule`); **Grant** не может быть шире этих рамок.
 _Avoid_: Limits, grant policy
